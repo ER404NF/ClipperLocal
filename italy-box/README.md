@@ -14,7 +14,7 @@ the accounts being used from Italy, where they were made and where the money get
   crew doesn't post. It pauses and tells your brother instead.
 
 ## Setup (about 15 minutes)
-1. On the laptop (Windows), right-click `setup-italy-box.ps1` -> *Run with PowerShell* as Administrator.
+1. On the laptop (Windows), double-click **`INSTALL Italy box.bat`** and click *Yes* when Windows asks for admin permission.
    Log in to Tailscale with **your** account when the browser opens.
    (Linux laptop: `sudo bash setup-italy-box.sh`.)
 2. It prints an address like `socks5://100.x.y.z:1080`. Keep it.

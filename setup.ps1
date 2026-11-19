@@ -1,69 +1,86 @@
-# One-time setup for Windows. Right-click -> "Run with PowerShell", or:
-#   powershell -ExecutionPolicy Bypass -File setup.ps1
-$ErrorActionPreference = "Stop"
+# One-time setup for Windows. Don't open this file directly:
+# double-click "INSTALL ClipperLocal.bat" instead (it runs this for you).
+$ErrorActionPreference = "Continue"
 Set-Location $PSScriptRoot
 
+function Refresh-Path {
+  $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
+              [Environment]::GetEnvironmentVariable("Path", "User") + ";" +
+              "$env:USERPROFILE\.cargo\bin;$env:LOCALAPPDATA\Microsoft\WinGet\Links"
+}
 function Has($cmd) { return [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
-$restart = $false
-function Need($cmd, $wingetId, $name, $extra = @()) {
-  if (-not (Has $cmd)) {
-    Write-Host "==> Installing $name"
-    winget install -e --id $wingetId --accept-source-agreements --accept-package-agreements @extra
-    $script:restart = $true
-  }
+function RealPython {
+  # Windows ships a fake "python" that only opens the Microsoft Store. Check it really runs.
+  try { $v = & python -c "import sys;print(sys.version_info[1])" 2>$null; return [int]$v -ge 10 } catch { return $false }
 }
-Need "python" "Python.Python.3.12" "Python"
-Need "ffmpeg" "Gyan.FFmpeg" "ffmpeg"
-Need "ollama" "Ollama.Ollama" "Ollama"
-Need "cargo"  "Rustlang.Rustup" "Rust"
-Need "git"    "Git.Git" "Git"
-Need "adb"    "Google.PlatformTools" "Android platform-tools (adb, for the phone)"
-if (-not (Test-Path "$env:ProgramFiles\Tailscale\tailscale.exe")) {
-  Write-Host "==> Installing Tailscale (private link to the Italy box)"
-  winget install -e --id Tailscale.Tailscale --accept-source-agreements --accept-package-agreements
+function Fail($msg) {
+  Write-Host ""; Write-Host "PROBLEM: $msg" -ForegroundColor Red
+  Write-Host "Take a screenshot of this window and send it over." -ForegroundColor Red
+  exit 1
 }
-# C++ build tools are needed to compile the Rust app (one time, ~2-4 GB)
+function Winget($id, $name, $extra = @()) {
+  Write-Host "==> Installing $name" -ForegroundColor Cyan
+  winget install -e --id $id --accept-source-agreements --accept-package-agreements --silent @extra
+  Refresh-Path
+}
+
+if (-not (Has "winget")) { Fail "winget is missing. Open the Microsoft Store, update 'App Installer', then try again." }
+Refresh-Path
+
+if (-not (RealPython)) { Winget "Python.Python.3.12" "Python"; if (-not (RealPython)) {
+  # the Store alias can still win; point straight at the installed Python
+  $py = Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe","$env:ProgramFiles\Python3*\python.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($py) { $env:Path = (Split-Path $py.FullName) + ";" + $env:Path } } }
+if (-not (RealPython)) { Fail "Python didn't install. In Windows Settings search 'App execution aliases' and turn OFF both 'python' entries, then try again." }
+
+if (-not (Has "ffmpeg")) { Winget "Gyan.FFmpeg" "ffmpeg (video editing)" }
+if (-not (Has "ollama")) { Winget "Ollama.Ollama" "Ollama (runs the AI)" }
+if (-not (Has "git"))    { Winget "Git.Git" "Git (for updates)" }
+if (-not (Has "adb"))    { Winget "Google.PlatformTools" "adb (controls the Android phone)" }
+if (-not (Test-Path "$env:ProgramFiles\Tailscale\tailscale.exe")) { Winget "Tailscale.Tailscale" "Tailscale (private link to the Italy box)" }
+if (-not (Has "cargo"))  { Winget "Rustlang.Rustup" "Rust (builds the app)" }
+if (Has "rustup") { rustup default stable 2>$null | Out-Null }
+
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $hasVC = (Test-Path $vswhere) -and (& $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
 if (-not $hasVC) {
-  Write-Host "==> Installing Visual Studio C++ Build Tools (takes a while)"
+  Write-Host "==> Installing C++ Build Tools (needed once to build the app, 10-20 min, be patient)" -ForegroundColor Cyan
   winget install -e --id Microsoft.VisualStudio.2022.BuildTools --accept-source-agreements --accept-package-agreements `
     --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-  $restart = $true
 }
-if ($restart) {
-  Write-Host ""
-  Write-Host "Installed new tools. CLOSE this window, open a new PowerShell and run setup.ps1 again." -ForegroundColor Yellow
-  exit 0
-}
+Refresh-Path
+foreach ($c in "ffmpeg","ollama","cargo") { if (-not (Has $c)) { Fail "$c didn't install. Restart the PC and double-click INSTALL again." } }
 
-Write-Host "==> Python environment"
-python -m venv .venv
+Write-Host "==> Python packages (a few minutes)" -ForegroundColor Cyan
+if (-not (Test-Path .venv\Scripts\python.exe)) { python -m venv .venv }
 .\.venv\Scripts\python.exe -m pip install --upgrade pip -q
-.\.venv\Scripts\pip.exe install -r requirements.txt
-
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if ($LASTEXITCODE -ne 0) { Fail "Python packages failed to install." }
 if (-not (Test-Path config.yaml)) { Copy-Item config.example.yaml config.yaml }
-
-Write-Host "==> Browser engine for the account tabs (fallback when not inside the app)"
 .\.venv\Scripts\python.exe -m playwright install chromium
 
-# Two agents can think at the same time (Clipper A + Clipper B)
 setx OLLAMA_NUM_PARALLEL 2 | Out-Null
-
+$env:OLLAMA_NUM_PARALLEL = "2"
+try { Invoke-RestMethod http://127.0.0.1:11434/api/tags -TimeoutSec 3 | Out-Null } catch {
+  Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden; Start-Sleep 5 }
 $model = .\.venv\Scripts\python.exe -c "import sys;sys.path.insert(0,'.');from app import config;print(config.load()['team']['model'])"
-Write-Host "==> Downloading AI model $model (one time, a few GB)"
+Write-Host "==> Downloading the AI model $model (one time, ~6 GB)" -ForegroundColor Cyan
 ollama pull $model
 
-Write-Host "==> Building the desktop app (first time ~5 min)"
+Write-Host "==> Building ClipperLocal.exe (first time 5-10 min)" -ForegroundColor Cyan
 Push-Location desktop\src-tauri
 cargo build --release
+$ok = $LASTEXITCODE -eq 0
 Pop-Location
+if (-not $ok) { Fail "Building the app failed." }
 Copy-Item desktop\src-tauri\target\release\clipperlocal.exe "ClipperLocal.exe" -Force
 
-# Let phones on the same Wi-Fi download clips (Send to phone / Edits)
+# Desktop shortcut
+$ws = New-Object -ComObject WScript.Shell
+$lnk = $ws.CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\ClipperLocal.lnk")
+$lnk.TargetPath = "$PSScriptRoot\ClipperLocal.exe"; $lnk.WorkingDirectory = $PSScriptRoot; $lnk.Save()
+
 try { New-NetFirewallRule -DisplayName "ClipperLocal phone share" -Direction Inbound -Protocol TCP -LocalPort 8766 -Action Allow -Profile Private -ErrorAction Stop | Out-Null } catch {}
 
 Write-Host ""
-Write-Host "Done! Double-click 'ClipperLocal.exe'." -ForegroundColor Green
-Write-Host "Next: open Tailscale and log in with the invite, put the Twitch keys + streamers in config.yaml,"
-Write-Host "plug in the Android phone (USB debugging on) and paste the Italy box address in Settings." 
+Write-Host "DONE! Open ClipperLocal from the icon on the Desktop." -ForegroundColor Green

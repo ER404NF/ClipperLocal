@@ -40,17 +40,18 @@ the request to the coding crew.
 ## 1. Install (Windows, one time)
 Needs about 20 GB free disk and an NVIDIA GPU with 8 GB+ VRAM (recommended).
 
-1. Right-click `setup.ps1` → *Run with PowerShell*. It installs Python, ffmpeg, Ollama, Rust and the
-   C++ build tools, Git, adb (for the phone) and Tailscale. When it asks you to, close the window and run it again.
-2. The second run installs the Python packages, downloads the AI model and builds `ClipperLocal.exe` (~5 min).
-3. Double-click **ClipperLocal.exe**. It starts everything by itself.
+1. Right-click the zip → **Extract All…** (don't run it from inside the zip).
+2. In the extracted folder, double-click **`INSTALL ClipperLocal.bat`**. Click *Yes* when Windows asks for permission.
+   It installs everything (Python, ffmpeg, Ollama, Rust + C++ build tools, Git, adb, Tailscale), downloads the AI
+   model and builds the app. That takes 20-40 minutes the first time, all in one go.
+3. Open **ClipperLocal** from the new Desktop icon (or `Start ClipperLocal.bat`).
 
-To update later: `git pull`, then run `setup.ps1` again.
+To update later: `git pull`, then double-click `INSTALL ClipperLocal.bat` again.
 
 Mac and Linux work too (`./setup.sh`), but Windows is the main target.
 
 > Don't want to compile? On GitHub: *Actions* → **Build desktop app** → Run workflow → download
-> `ClipperLocal.exe` into this folder. You still need `setup.ps1` for Python + Ollama.
+> `ClipperLocal.exe` into this folder. You still need `INSTALL ClipperLocal.bat` for Python + Ollama.
 
 ## 2. First-time setup in the app
 1. **Settings → Italy box**: paste the address from the Italy box laptop and press *Check* (see `italy-box/README.md`).
