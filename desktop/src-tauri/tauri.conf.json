@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "GTA Clipper",
-  "version": "0.2.0",
-  "identifier": "com.gtaclipper.desktop",
+  "productName": "ClipperLocal",
+  "version": "0.3.0",
+  "identifier": "com.clipperlocal.desktop",
   "build": {
     "frontendDist": "../ui"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "GTA Clipper",
+        "title": "ClipperLocal",
         "width": 1380,
         "height": 880,
         "minWidth": 1000,

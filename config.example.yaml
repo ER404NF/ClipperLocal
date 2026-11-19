@@ -8,12 +8,17 @@ twitch:
   client_secret: ""
   game_name: "Grand Theft Auto VI"
 
-# --- Local AI ---------------------------------------------------------------
+# --- Local AI team -----------------------------------------------------------
+# ONE local model runs the whole crew (Agent, Clipper A/B, Planner/Coder/Designer).
+# You can also change it in the app: Setup -> Models.
+#   qwen3.5:9b  -> default, fits 8-12 GB GPUs
+#   bigger model -> smarter tool use + browser control, needs more VRAM
+team:
+  model: "qwen3.5:9b"
+  parallel: 2            # two agents think at the same time (setup sets OLLAMA_NUM_PARALLEL=2)
+
 llm:
   ollama_url: "http://localhost:11434"
-  # qwen3:8b  -> ~5 GB, fine on 8 GB GPUs or 16 GB Macs
-  # qwen3:14b -> ~9 GB, better hooks/titles, wants 12-16 GB VRAM
-  model: "qwen3:8b"
 
 whisper:
   # tiny | base | small | medium | large-v3   (bigger = better captions, slower)
@@ -74,3 +79,35 @@ accounts:
   #                                  # direct = posts straight away (app must pass TikTok audit,
   #                                  #          otherwise only SELF_ONLY privacy works)
   #    privacy_level: "SELF_ONLY"
+
+
+# --- Autopilot (posting while nobody is at the PC) -------------------------------
+# Evening: the crew proposes tomorrow's plan, your brother approves it in the app.
+# Next day the crew schedules/posts inside the window below (Turkey time).
+autopilot:
+  enabled: false
+  timezone: "Europe/Istanbul"
+  window_start: "16:00"
+  window_end: "22:00"
+  max_per_account_per_day: 2
+  gap_minutes: 15
+  min_score: 6.0
+  require_italy_box: true     # never post if the Italy box is offline
+
+# --- Italy box (old laptop in Turin) ----------------------------------------------
+# Run italy-box/setup-italy-box.ps1 on that laptop; it prints the address to paste here
+# (or paste it in Settings). Account tabs set to "italy" go through it.
+network:
+  italy_box_proxy: ""         # e.g. socks5://100.101.102.103:1080
+  expect_country: "IT"
+
+# --- Android phone (plugged in by USB, USB debugging on) ---------------------------
+phone:
+  adb: "adb"
+  serial: ""                  # empty = the only phone plugged in
+  edits_package: ""           # empty = auto-detect the Edits app
+
+# --- Trend research ---------------------------------------------------------------
+research:
+  provider: "ddgs"            # ddgs = free DuckDuckGo search | brave = Brave Search API
+  brave_key: ""

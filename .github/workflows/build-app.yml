@@ -13,11 +13,11 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            bin: gta-clipper.exe
-            out: GTA Clipper.exe
+            bin: clipperlocal.exe
+            out: ClipperLocal.exe
           - os: macos-latest
-            bin: gta-clipper
-            out: gta-clipper-app
+            bin: clipperlocal
+            out: clipperlocal-app
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -30,5 +30,5 @@ jobs:
         run: cp "desktop/src-tauri/target/release/${{ matrix.bin }}" "${{ matrix.out }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: gta-clipper-${{ matrix.os }}
+          name: clipperlocal-${{ matrix.os }}
           path: ${{ matrix.out }}

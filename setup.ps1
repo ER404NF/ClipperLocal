@@ -16,6 +16,12 @@ Need "python" "Python.Python.3.12" "Python"
 Need "ffmpeg" "Gyan.FFmpeg" "ffmpeg"
 Need "ollama" "Ollama.Ollama" "Ollama"
 Need "cargo"  "Rustlang.Rustup" "Rust"
+Need "git"    "Git.Git" "Git"
+Need "adb"    "Google.PlatformTools" "Android platform-tools (adb, for the phone)"
+if (-not (Test-Path "$env:ProgramFiles\Tailscale\tailscale.exe")) {
+  Write-Host "==> Installing Tailscale (private link to the Italy box)"
+  winget install -e --id Tailscale.Tailscale --accept-source-agreements --accept-package-agreements
+}
 # C++ build tools are needed to compile the Rust app (one time, ~2-4 GB)
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $hasVC = (Test-Path $vswhere) -and (& $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
@@ -38,7 +44,13 @@ python -m venv .venv
 
 if (-not (Test-Path config.yaml)) { Copy-Item config.example.yaml config.yaml }
 
-$model = .\.venv\Scripts\python.exe -c "import yaml;print(yaml.safe_load(open('config.yaml'))['llm']['model'])"
+Write-Host "==> Browser engine for the account tabs (fallback when not inside the app)"
+.\.venv\Scripts\python.exe -m playwright install chromium
+
+# Two agents can think at the same time (Clipper A + Clipper B)
+setx OLLAMA_NUM_PARALLEL 2 | Out-Null
+
+$model = .\.venv\Scripts\python.exe -c "import sys;sys.path.insert(0,'.');from app import config;print(config.load()['team']['model'])"
 Write-Host "==> Downloading AI model $model (one time, a few GB)"
 ollama pull $model
 
@@ -46,10 +58,12 @@ Write-Host "==> Building the desktop app (first time ~5 min)"
 Push-Location desktop\src-tauri
 cargo build --release
 Pop-Location
-Copy-Item desktop\src-tauri\target\release\gta-clipper.exe "GTA Clipper.exe" -Force
+Copy-Item desktop\src-tauri\target\release\clipperlocal.exe "ClipperLocal.exe" -Force
 
 # Let phones on the same Wi-Fi download clips (Send to phone / Edits)
-try { New-NetFirewallRule -DisplayName "GTA Clipper phone share" -Direction Inbound -Protocol TCP -LocalPort 8766 -Action Allow -Profile Private -ErrorAction Stop | Out-Null } catch {}
+try { New-NetFirewallRule -DisplayName "ClipperLocal phone share" -Direction Inbound -Protocol TCP -LocalPort 8766 -Action Allow -Profile Private -ErrorAction Stop | Out-Null } catch {}
 
 Write-Host ""
-Write-Host "Done! Put your Twitch keys + streamers in config.yaml, then double-click 'GTA Clipper.exe'." -ForegroundColor Green
+Write-Host "Done! Double-click 'ClipperLocal.exe'." -ForegroundColor Green
+Write-Host "Next: open Tailscale and log in with the invite, put the Twitch keys + streamers in config.yaml,"
+Write-Host "plug in the Android phone (USB debugging on) and paste the Italy box address in Settings." 

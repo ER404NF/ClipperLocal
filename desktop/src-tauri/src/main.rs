@@ -1,28 +1,47 @@
-// GTA Clipper desktop shell.
-// - starts the local Python engine (video processing + AI agent) and stops it on exit
-// - opens per-account browser windows, each with its own separate login profile
-// - small OS helpers (show file in folder, open link in the normal browser)
+// ClipperLocal desktop shell.
+// - starts the local Python engine (crews, video work, AI) and stops it on exit
+// - the Browser window: one tab per account (own login profile, Italy box proxy). On Windows each tab
+//   also gets a private DevTools port on 127.0.0.1 so the crew can work in the same signed-in tab.
+// - listens for engine requests (e.g. "open this account tab") by polling the engine
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tauri::{Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    LogicalPosition, LogicalSize, Manager, RunEvent, State, WebviewBuilder, WebviewUrl, WindowEvent,
+};
 
 const ENGINE_PORT: u16 = 8765;
+const STRIP_H: f64 = 46.0;
+
+#[derive(Clone, serde::Deserialize, Debug)]
+#[allow(dead_code)]
+struct Tab {
+    key: String,
+    upload_url: String,
+    home_url: String,
+    cdp_port: u16,
+    proxy: String,
+    profile: String,
+}
 
 struct AppState {
     root: Option<PathBuf>,
     engine: Mutex<Option<Child>>,
+    active: Mutex<Option<String>>,
+    created: Mutex<HashMap<String, String>>, // tab key -> webview label
 }
 
-/// Finds the repo folder (the one containing app/server.py).
+// ------------------------------------------------------------------ engine process
 fn find_root() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("GTA_CLIPPER_ROOT") {
+    if let Ok(p) = std::env::var("CLIPPERLOCAL_ROOT") {
         return Some(PathBuf::from(p));
     }
     let mut starts = Vec::new();
@@ -57,14 +76,14 @@ fn python_path(root: &Path) -> PathBuf {
     }
 }
 
-fn engine_running() -> bool {
-    let addr: SocketAddr = ([127, 0, 0, 1], ENGINE_PORT).into();
+fn port_open(port: u16) -> bool {
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
 fn start_engine(root: &Path) -> Option<Child> {
-    if engine_running() {
-        return None; // already started (e.g. from a terminal)
+    if port_open(ENGINE_PORT) {
+        return None;
     }
     let data = root.join("data");
     let _ = fs::create_dir_all(&data);
@@ -82,20 +101,34 @@ fn start_engine(root: &Path) -> Option<Child> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console popping up
+        cmd.creation_flags(0x0800_0000); // no console window
     }
     cmd.spawn().ok()
 }
 
+/// Minimal HTTP GET to the local engine (no extra dependencies).
+fn engine_get(path: &str) -> Option<String> {
+    let addr: SocketAddr = ([127, 0, 0, 1], ENGINE_PORT).into();
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    write!(s, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").ok()?;
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).ok()?;
+    let body = buf.split_once("\r\n\r\n")?.1;
+    Some(body.to_string())
+}
+
+fn engine_tabs() -> Vec<Tab> {
+    engine_get("/api/tabs").and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default()
+}
+
+// ------------------------------------------------------------------ browser window
 fn sanitize(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect()
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 
 #[cfg(target_os = "macos")]
 fn store_id(key: &str) -> [u8; 16] {
-    // Stable 16-byte id per account (FNV-1a, two rounds) -> separate WebKit data store.
     let mut out = [0u8; 16];
     for half in 0..2u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ half;
@@ -108,17 +141,131 @@ fn store_id(key: &str) -> [u8; 16] {
     out
 }
 
-fn user_agent() -> Option<&'static str> {
-    // Plain desktop-browser user agents: some sites refuse logins from "embedded" browsers.
-    if cfg!(windows) {
-        Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0")
-    } else if cfg!(target_os = "macos") {
-        Some("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15")
-    } else {
-        None
+fn browser_window(app: &tauri::AppHandle) -> Result<tauri::Window, String> {
+    if let Some(w) = app.get_window("browser") {
+        return Ok(w);
+    }
+    let w = tauri::window::WindowBuilder::new(app, "browser")
+        .title("ClipperLocal · Accounts")
+        .inner_size(1280.0, 900.0)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let size = w.inner_size().map_err(|e| e.to_string())?.to_logical::<f64>(w.scale_factor().unwrap_or(1.0));
+    w.add_child(
+        WebviewBuilder::new("tabstrip", WebviewUrl::App("tabs.html".into())),
+        LogicalPosition::new(0.0, 0.0),
+        LogicalSize::new(size.width, STRIP_H),
+    )
+    .map_err(|e| e.to_string())?;
+    let handle = app.clone();
+    w.on_window_event(move |ev| {
+        if let WindowEvent::Resized(_) = ev {
+            layout(&handle);
+        }
+        if let WindowEvent::Destroyed = ev {
+            let st = handle.state::<AppState>();
+            st.created.lock().unwrap().clear();
+            *st.active.lock().unwrap() = None;
+        }
+    });
+    Ok(w)
+}
+
+fn layout(app: &tauri::AppHandle) {
+    let Some(w) = app.get_window("browser") else { return };
+    let Ok(phys) = w.inner_size() else { return };
+    let size = phys.to_logical::<f64>(w.scale_factor().unwrap_or(1.0));
+    if let Some(strip) = app.get_webview("tabstrip") {
+        let _ = strip.set_position(LogicalPosition::new(0.0, 0.0));
+        let _ = strip.set_size(LogicalSize::new(size.width, STRIP_H));
+    }
+    let st = app.state::<AppState>();
+    let active = st.active.lock().unwrap().clone();
+    for (key, label) in st.created.lock().unwrap().iter() {
+        if let Some(v) = app.get_webview(label) {
+            if Some(key) == active.as_ref() {
+                let _ = v.set_position(LogicalPosition::new(0.0, STRIP_H));
+                let _ = v.set_size(LogicalSize::new(size.width, (size.height - STRIP_H).max(100.0)));
+                let _ = v.show();
+            } else {
+                let _ = v.hide();
+            }
+        }
     }
 }
 
+fn ensure_tab(app: &tauri::AppHandle, tab: &Tab) -> Result<String, String> {
+    let st = app.state::<AppState>();
+    if let Some(label) = st.created.lock().unwrap().get(&tab.key) {
+        return Ok(label.clone());
+    }
+    let w = browser_window(app)?;
+    let label = format!("acct-{}", sanitize(&tab.key));
+    let url: tauri::Url = tab.home_url.parse().map_err(|e| format!("bad url: {e}"))?;
+    let profile = PathBuf::from(&tab.profile);
+    fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+    let mut b = WebviewBuilder::new(&label, WebviewUrl::External(url)).data_directory(profile);
+    #[cfg(windows)]
+    {
+        // Own DevTools port (127.0.0.1 only) so the crew can work in this exact tab, plus the account's proxy.
+        let mut args = format!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={}",
+            tab.cdp_port
+        );
+        if !tab.proxy.is_empty() {
+            args.push_str(&format!(" --proxy-server={}", tab.proxy));
+        }
+        b = b.additional_browser_args(&args).user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0",
+        );
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if !tab.proxy.is_empty() {
+            if let Ok(p) = tab.proxy.parse() {
+                b = b.proxy_url(p);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        b = b.data_store_identifier(store_id(&tab.key));
+        if !tab.proxy.is_empty() {
+            if let Ok(p) = tab.proxy.parse() {
+                b = b.proxy_url(p); // needs macOS 14+
+            }
+        }
+    }
+    w.add_child(b, LogicalPosition::new(0.0, STRIP_H), LogicalSize::new(100.0, 100.0))
+        .map_err(|e| e.to_string())?;
+    st.created.lock().unwrap().insert(tab.key.clone(), label.clone());
+    Ok(label)
+}
+
+fn show_tab(app: &tauri::AppHandle, key: Option<String>) -> Result<(), String> {
+    let tabs = engine_tabs();
+    if tabs.is_empty() {
+        return Err("No accounts yet. Add them on the Channels page.".into());
+    }
+    let tab = match key {
+        Some(k) => tabs.iter().find(|t| t.key == k).cloned().ok_or(format!("no tab {k}"))?,
+        None => {
+            let st = app.state::<AppState>();
+            let cur = st.active.lock().unwrap().clone();
+            cur.and_then(|k| tabs.iter().find(|t| t.key == k).cloned()).unwrap_or_else(|| tabs[0].clone())
+        }
+    };
+    let w = browser_window(app)?;
+    ensure_tab(app, &tab)?;
+    *app.state::<AppState>().active.lock().unwrap() = Some(tab.key.clone());
+    layout(app);
+    let _ = w.show();
+    let _ = w.unminimize();
+    let _ = w.set_focus();
+    Ok(())
+}
+
+// ------------------------------------------------------------------ commands
 #[derive(serde::Serialize)]
 struct EngineInfo {
     root: Option<String>,
@@ -131,65 +278,53 @@ fn engine_info(state: State<AppState>) -> EngineInfo {
     EngineInfo {
         root: state.root.as_ref().map(|r| r.display().to_string()),
         port: ENGINE_PORT,
-        running: engine_running(),
+        running: port_open(ENGINE_PORT),
     }
 }
 
 #[tauri::command]
 fn restart_engine(state: State<AppState>) -> Result<(), String> {
-    let root = state.root.clone().ok_or("repo folder not found")?;
+    let root = state.root.clone().ok_or("app folder not found")?;
     let mut guard = state.engine.lock().map_err(|e| e.to_string())?;
     if let Some(mut c) = guard.take() {
         let _ = c.kill();
         let _ = c.wait();
     }
-    std::thread::sleep(Duration::from_millis(500));
+    for _ in 0..20 {
+        if !port_open(ENGINE_PORT) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
     *guard = start_engine(&root);
     Ok(())
 }
 
-/// Opens (or focuses) a browser window for one account. Each account key gets its
-/// own cookie/login storage, so several Gmail/Instagram/TikTok logins can live side by side.
 #[tauri::command]
-fn open_account_browser(
-    app: tauri::AppHandle,
-    state: State<AppState>,
-    key: String,
-    title: String,
-    url: String,
-) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("only web links can be opened".into());
-    }
-    let parsed: tauri::Url = url.parse().map_err(|e| format!("bad url: {e}"))?;
-    let label = format!("acct-{}", sanitize(&key));
-    if let Some(w) = app.get_webview_window(&label) {
-        let _ = w.navigate(parsed);
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-        return Ok(());
-    }
-    let root = state.root.clone().unwrap_or_else(|| PathBuf::from("."));
-    let profile = root.join("data").join("profiles").join(sanitize(&key));
-    fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+fn open_browser(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
+    show_tab(&app, tab)
+}
 
-    let mut b = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(parsed))
-        .title(title)
-        .inner_size(1240.0, 880.0)
-        .data_directory(profile);
-    if let Some(ua) = user_agent() {
-        b = b.user_agent(ua);
+#[tauri::command]
+fn switch_tab(app: tauri::AppHandle, key: String) -> Result<(), String> {
+    show_tab(&app, Some(key))
+}
+
+#[tauri::command]
+fn active_tab(state: State<AppState>) -> Option<String> {
+    state.active.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn tab_home(app: tauri::AppHandle, key: String) -> Result<(), String> {
+    let tab = engine_tabs().into_iter().find(|t| t.key == key).ok_or("no such tab")?;
+    let label = ensure_tab(&app, &tab)?;
+    if let Some(v) = app.get_webview(&label) {
+        let _ = v.navigate(tab.upload_url.parse().map_err(|e| format!("{e}"))?);
     }
-    #[cfg(target_os = "macos")]
-    {
-        b = b.data_store_identifier(store_id(&key));
-    }
-    b.build().map_err(|e| e.to_string())?;
     Ok(())
 }
 
-/// Shows a file in Explorer / Finder / the file manager (for drag-and-drop uploads).
 #[tauri::command]
 fn reveal_file(path: String) -> Result<(), String> {
     let p = PathBuf::from(&path);
@@ -201,12 +336,11 @@ fn reveal_file(path: String) -> Result<(), String> {
     } else if cfg!(target_os = "macos") {
         Command::new("open").arg("-R").arg(&p).spawn()
     } else {
-        Command::new("xdg-open").arg(p.parent().unwrap_or(&p)).spawn()
+        Command::new("xdg-open").arg(if p.is_dir() { p.as_path() } else { p.parent().unwrap_or(&p) }).spawn()
     };
     res.map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// Opens a link in the user's normal browser (fallback when a site blocks the built-in one).
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
@@ -222,21 +356,60 @@ fn open_external(url: String) -> Result<(), String> {
     res.map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Engine -> app requests (the engine can't open windows itself).
+fn poll_engine(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(900));
+        let Some(body) = engine_get("/api/app/commands") else { continue };
+        let Ok(cmds) = serde_json::from_str::<Vec<serde_json::Value>>(&body) else { continue };
+        for c in cmds {
+            let h = app.clone();
+            match c.get("cmd").and_then(|v| v.as_str()) {
+                Some("open_browser") => {
+                    let tab = c.get("tab").and_then(|v| v.as_str()).map(String::from);
+                    let h2 = h.clone();
+                    let _ = h.run_on_main_thread(move || {
+                        let _ = show_tab(&h2, tab);
+                    });
+                }
+                Some("reload_tabs") => {
+                    let _ = h.emit_to("tabstrip", "reload", ());
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+use tauri::Emitter;
+
 fn main() {
     let root = find_root();
     let child = root.as_deref().and_then(start_engine);
 
     let app = tauri::Builder::default()
-        .manage(AppState { root, engine: Mutex::new(child) })
+        .manage(AppState {
+            root,
+            engine: Mutex::new(child),
+            active: Mutex::new(None),
+            created: Mutex::new(HashMap::new()),
+        })
         .invoke_handler(tauri::generate_handler![
             engine_info,
             restart_engine,
-            open_account_browser,
+            open_browser,
+            switch_tab,
+            active_tab,
+            tab_home,
             reveal_file,
             open_external
         ])
+        .setup(|app| {
+            poll_engine(app.handle().clone());
+            Ok(())
+        })
         .build(tauri::generate_context!())
-        .expect("failed to start GTA Clipper");
+        .expect("failed to start ClipperLocal");
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {

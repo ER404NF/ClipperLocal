@@ -32,13 +32,17 @@ python3 -m venv .venv
 
 [ -f config.yaml ] || cp config.example.yaml config.yaml
 
-MODEL=$(./.venv/bin/python -c "import yaml;print(yaml.safe_load(open('config.yaml'))['llm']['model'])")
+./.venv/bin/python -m playwright install chromium || true
+command -v adb >/dev/null || echo "(optional) install adb for the phone: Mac: brew install android-platform-tools  Ubuntu: sudo apt install adb"
+echo "Tip: set OLLAMA_NUM_PARALLEL=2 for Ollama so two agents can think at once"
+MODEL=$(./.venv/bin/python -c "import sys;sys.path.insert(0,'.');from app import config;print(config.load()['team']['model'])")
 echo "==> Downloading AI model $MODEL (one time, a few GB)"
 ollama pull "$MODEL"
 
 echo "==> Building the desktop app (first time ~5 min)"
 (cd desktop/src-tauri && cargo build --release)
-cp desktop/src-tauri/target/release/gta-clipper ./gta-clipper-app
+cp desktop/src-tauri/target/release/clipperlocal ./clipperlocal-app
 
 echo
 echo "Done! Put your Twitch keys + streamers in config.yaml, then run ./run.sh"
+echo "Italy box: see italy-box/README.md"
