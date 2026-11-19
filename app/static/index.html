@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GTA Clipper</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>GTA Clipper</h1>
+  <div id="health"></div>
+</header>
+
+<nav>
+  <button data-tab="find" class="active">1 · Find</button>
+  <button data-tab="queue">2 · Processing</button>
+  <button data-tab="review">3 · Review & post</button>
+  <button data-tab="posted">Posted</button>
+</nav>
+
+<main>
+  <section id="find" class="tab active">
+    <div class="row">
+      <button onclick="discover('live')">Live GTA 6 streams</button>
+      <button onclick="discover('clips')">Top GTA 6 clips (24h)</button>
+      <input id="vodUser" placeholder="streamer login">
+      <button onclick="discover('vods')">Their recent VODs</button>
+    </div>
+
+    <details class="card">
+      <summary>Add a link manually</summary>
+      <div class="grid">
+        <label>URL / file path<input id="mUrl" placeholder="https://www.twitch.tv/videos/..."></label>
+        <label>Streamer<input id="mStreamer" placeholder="kaicenat"></label>
+        <label>Type
+          <select id="mKind">
+            <option value="vod">VOD (past stream)</option>
+            <option value="clip">Clip (short)</option>
+            <option value="live">Live (record now)</option>
+            <option value="file">Local file</option>
+          </select>
+        </label>
+        <label>VOD from (min)<input id="mStart" type="number" placeholder="0"></label>
+        <label>VOD to (min)<input id="mEnd" type="number" placeholder="60"></label>
+        <label>Live: record (min)<input id="mMin" type="number" placeholder="20"></label>
+      </div>
+      <button onclick="addManual()">Process</button>
+    </details>
+
+    <p class="hint" id="findHint">Pick a source. Streamers not in your config list are greyed out — clip only creators whose campaign you joined.</p>
+    <div id="results" class="results"></div>
+  </section>
+
+  <section id="queue" class="tab">
+    <table id="sources"></table>
+  </section>
+
+  <section id="review" class="tab">
+    <div class="row">
+      <select id="filter" onchange="loadClips()">
+        <option value="ready">Ready to review</option>
+        <option value="approved">Approved</option>
+        <option value="rejected">Rejected</option>
+        <option value="">All</option>
+      </select>
+      <button onclick="makeComp()">Make countdown compilation from ticked clips</button>
+    </div>
+    <div id="clips" class="clips"></div>
+  </section>
+
+  <section id="posted" class="tab">
+    <div id="postedList" class="clips"></div>
+  </section>
+</main>
+
+<div id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
