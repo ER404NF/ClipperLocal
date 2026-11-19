@@ -5,3 +5,8 @@ data/
 secrets/*
 !secrets/README.md
 config.yaml
+assets/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+GTA Clipper.exe
+gta-clipper-app

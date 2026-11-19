@@ -1,115 +1,116 @@
 # GTA Clipper
 
-Finds GTA 6 streams, picks the best moments with a **local** AI, edits them into vertical
-1080x1920 shorts (captions, hook text, credit), and posts them to TikTok / Instagram / YouTube
-after you approve them. Nothing goes to the cloud except the uploads themselves.
+A desktop app (Rust/Tauri) with a **local AI agent** you can talk to. It finds GTA 6 streams,
+clips the best moments, edits them into vertical shorts and publishes them to your
+TikTok / Instagram / YouTube accounts. The AI (Qwen via Ollama) and all video work run on
+your own computer.
 
 ```
-Twitch API ──► yt-dlp download ──► Whisper (captions) ──► loudness + Qwen scoring
-                                                                 │
-        TikTok / IG / YouTube ◄── you approve ◄── ffmpeg vertical edit
+ You ⇄ Agent chat (Qwen, local)
+          │ tools
+          ▼
+ 1 Finding ─► 2 Clipping ─► 3 Editing ─► 4 Publishing
+ Twitch API   Whisper +      ffmpeg       API (auto, after you confirm)
+ yt-dlp       loudness +     9:16,        or account browser window (you post)
+ → assets/    Qwen scoring   captions     or 📱 phone QR → Edits app → Instagram
 ```
 
 ## 1. Install (one time)
 
-You need ~10 GB free disk space. A GPU (NVIDIA 8 GB+) or an Apple Silicon Mac makes it much faster but isn't required.
+Needs ~15 GB free disk. An NVIDIA GPU (8 GB+) or Apple Silicon Mac makes it much faster.
 
-**Windows** — open PowerShell in this folder:
-```powershell
-powershell -ExecutionPolicy Bypass -File setup.ps1
-```
-(If it installs Python/ffmpeg/Ollama it asks you to reopen PowerShell and run it again.)
+**Windows:** right-click `setup.ps1` → *Run with PowerShell*.
+It installs Python, ffmpeg, Ollama, Rust and the C++ build tools, then asks you to reopen it
+and run it again. Second run: Python packages, AI model download, app build (~5 min).
 
-**Mac / Linux**
-```bash
-brew install ffmpeg ollama      # Mac. Linux: apt install ffmpeg + https://ollama.com/download
-chmod +x setup.sh run.sh && ./setup.sh
-```
+**Mac:** `xcode-select --install`, `brew install python ffmpeg ollama`, then `./setup.sh`.
 
-The setup downloads the AI model (`qwen3:8b`, ~5 GB). The Whisper caption model downloads
-by itself the first time you process a video.
+**Linux:** `sudo apt install ffmpeg libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev build-essential`, install Ollama, then `./setup.sh`.
 
-## 2. Configure — `config.yaml`
+> Don't want to compile? Push the repo to GitHub → *Actions* → **Build desktop app** →
+> Run workflow → download the file and put it in this folder. You still need the setup for Python + Ollama.
+
+## 2. Configure `config.yaml`
 
 1. **Twitch keys** (free): https://dev.twitch.tv/console/apps → *Register Your Application* →
-   name anything, OAuth redirect `http://localhost`, category *Other* → copy **Client ID**, click
+   any name, OAuth redirect `http://localhost`, category *Other* → copy **Client ID**, click
    **New Secret** → paste both into `config.yaml`.
-2. **Streamers**: list the streamers whose clipping campaigns you joined (Whop Content Rewards,
-   Vyro, their Discord). Put the campaign's required credit text in `credit`, and which platforms
-   it allows in `allowed`. The app only processes listed streamers.
-3. **Mode**:
-   - `monetization_mode: false` → 20–60 s clips (campaigns pay per view at any length)
-   - `monetization_mode: true` → 61–90 s clips (TikTok Creator Rewards only pays on 1 min+)
-4. **Layout**: `blur` works on everything. `facecam` puts the streamer's camera on top — set
-   `facecam: {x, y, w, h}` to where their cam is (fractions of the screen; top-left quarter is
-   `{x: 0, y: 0, w: 0.25, h: 0.28}`). Different streamers have different cam spots, so `blur` is the safe default.
+2. **Streamers:** list only the streamers whose clipping campaigns you joined (Whop Content Rewards,
+   Vyro, their Discord), with the credit line the campaign requires and which platforms it pays for.
+   The agent refuses to clip anyone not on the list.
+3. Optional: `llm.model` (`qwen3:14b` if you have 16 GB VRAM), `whisper.model`, facecam position.
 
-## 3. Run
+## 3. Use it
 
-Windows: double-click `run.bat`. Mac/Linux: `./run.sh`. The browser opens at http://127.0.0.1:8000.
+Start: **double-click `GTA Clipper.exe`** (Windows), or `./run.sh` (Mac/Linux). It opens in about a second
+and starts the engine in the background. Make sure the Ollama app is running.
 
-1. **Find** — *Top GTA 6 clips (24h)* is the fastest win (viewers already picked the moments).
-   *Live streams* records the next N minutes. *Recent VODs* lets you pick a time range of a past stream.
-2. **Processing** — watch progress. A 1-hour VOD takes roughly 5–15 min on a GPU.
-3. **Review & post** — watch each clip, fix the hook/title/caption or the start/end, **Approve**,
-   then click a `→ platform:account` button or **Export file** (goes to `data/export/` with a
-   caption `.txt`, for manual posting).
-   Tick several clips → **Make countdown compilation** builds a "#5 … #1" video.
+**Agent:** just talk to it:
+- "What's live right now from my streamers?"
+- "Find today's top GTA 6 clips and process the best 5"
+- "Process minutes 30 to 90 of kaicenat's last stream"
+- "Change the hook on clip 12 to 'HE STOLE A JET'"
+- "Make a top 5 compilation from the approved clips"
+- "Post clips 12 and 15 to tiktok:main and youtube:gta"
 
-## 4. Posting accounts (optional — Export works without any of this)
+It asks when something's unclear, and **publishing always shows a Confirm button**. Nothing goes out until you click it.
+The tool steps it takes are shown under each message (click 🔧 to see the raw result).
 
-Posting uses each platform's official API. Logging in with bots/browser automation gets
-accounts banned, so this app doesn't do that.
+**Pipeline:** live board: Finding → Clipping → Editing → Publishing. Click a clip to jump to it.
 
-**YouTube**
-1. https://console.cloud.google.com → new project → enable **YouTube Data API v3**.
-2. *OAuth consent screen* → External → add your Google account(s) as test users.
-3. *Credentials* → *Create OAuth client ID* → **Desktop app** → download JSON → save as `secrets/youtube_client.json`.
-4. Add the account under `accounts.youtube` in config. The first post opens a browser to log in (pick the right channel).
-   Uploads from unverified projects may be forced private until Google audits the project.
+**Clips:** watch, fix hook/title/caption/cut points, approve, publish, export, 📱 send to phone.
 
-**Instagram** (must be a Professional/Creator account)
-Create a Meta developer app with Instagram API, give it `instagram_content_publish`, get a
-long-lived access token and your IG user ID, and put them in config. Tokens expire after ~60 days.
+**Channels:** connect accounts:
+- **Browser login:** each account gets its own window with its own saved login (cookies are kept
+  separate per account, so several Gmail/Instagram/TikTok accounts don't mix). When you publish to it, the app
+  opens that account's upload page and shows the file; you drag it in, paste the caption
+  (copy button), post, and click *Posted*. The app doesn't click "post" for you, because automated clicking gets accounts banned.
+  If Google refuses to log in inside the window ("browser not secure"), use *System browser* or the API instead.
+  On Mac, separate logins need macOS 14+.
+- **Official API:** posts automatically after you confirm. Setup below.
 
-**TikTok**
-Create an app at https://developers.tiktok.com with *Content Posting API*, authorize your account,
-put the user access token in config. Use `mode: inbox` — the video arrives in the TikTok app's
-inbox, you add a trending sound and hit post (better reach anyway). `direct` mode only posts publicly after
-TikTok audits your app.
+**Instagram + Edits:** Edits is a phone-only app (no web version, no API). Use **📱 Send to phone**:
+scan the QR with your phone on the same Wi-Fi → download → open in Edits → add music → share to
+Instagram. Instagram has said Edits videos currently get a small, temporary reach boost, and that they
+check for people who only pass content through Edits. So actually add music or an edit in Edits.
 
-## Making money: what actually pays
+All videos are in `assets/` (`downloads/`, `clips/`, `export/`). Database, logs and logins are in `data/`.
 
-- **Clipping campaigns** (Whop Content Rewards, Vyro, streamer Discords): paid per 1,000 views,
-  usually $1–5. Follow each campaign's rules (credit, allowed platforms) or clips get rejected.
-  This is the main income and the reason the streamer whitelist exists.
-- **Platform monetization** (TikTok Creator Rewards, YouTube Shorts revenue, Facebook/IG bonuses):
-  only pays for videos that add something original. Raw re-uploads get flagged "unoriginal" and
-  earn nothing. What helps:
-  - countdown compilations ("Top 5 GTA 6 moments today") built from several streams
-  - your own hook text, context and commentary — edit the AI's hook, don't post it blindly
-  - 61 s+ for TikTok rewards (monetization mode)
-  - a consistent format/series per account
-- Clip only streamers who allow it. Unauthorized clips get copyright strikes, and 3 strikes deletes a YouTube channel.
-- Start with **one account per platform**, find what works, then grow. Posting the same video to many
-  look-alike accounts is what platforms treat as spam.
+## 4. API setup (optional, for automatic posting)
 
-## Why ffmpeg and not Remotion?
+**YouTube:** Google Cloud Console → new project → enable *YouTube Data API v3* → OAuth consent
+screen (External, add your Gmail accounts as test users) → Credentials → *OAuth client ID* →
+**Desktop app** → download JSON → save as `secrets/youtube_client.json`. Add a channel with
+method *Official API* in the app. The first post opens a Google login (pick the channel).
+Unverified projects may force uploads to private until Google reviews the project.
 
-Remotion (React video) makes beautiful animated captions and is free for individuals and teams
-of up to 3. But it renders every frame through a headless Chrome, so it's several times slower than
-ffmpeg and needs Node.js as well. For dozens of clips a day the
-cutting/cropping/captioning stays in ffmpeg. Remotion can be added later as an optional "pro
-captions" pass on clips you've already approved.
+**Instagram:** Professional/Creator account + Meta developer app with Instagram API and
+`instagram_content_publish`. Put the IG user ID + long-lived token (expires ~60 days) in the channel.
+
+**TikTok:** developers.tiktok.com app with *Content Posting API*; put the user access token in the channel.
+`inbox` mode (default) sends the video to the TikTok app's drafts, where you add a trending sound and post.
+`direct` mode only posts publicly after TikTok audits your app.
+
+## Making money
+
+- **Campaigns** (Whop Content Rewards, Vyro, streamer Discords): pay per 1,000 views from day one,
+  no follower minimum. This is the main income at the start. Follow each campaign's credit/platform rules.
+- **Platform monetization** turns on once accounts are big: TikTok Creator Rewards (10k followers,
+  100k views in 30 days, 1 min+ original videos) and YouTube Shorts (YPP thresholds, doubling Feb 2027).
+  Platforms don't pay for raw reposts. Use *Monetization mode* (Settings, 61–90s clips), countdown
+  compilations, and your own hooks.
+- Start with one account per platform. Dozens of look-alike accounts posting the same clips get treated as spam.
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| "AI" pill is red | Start Ollama (open the Ollama app, or run `ollama serve`) |
-| Clips have no captions | Whisper failed. Check the console window; try `whisper.model: base` |
-| Twitch download fails | `.venv` pip install -U yt-dlp (Twitch changes often) |
-| Slow on CPU | `whisper.model: base`, `llm.model: qwen3:4b`, process shorter VOD ranges |
-| Wrong facecam crop | Adjust `render.facecam` and hit Save on a clip with a changed hook to re-render |
+| "Starting engine…" forever | Run the setup script; check `data/engine.log` |
+| AI dot red / agent says it can't reach AI | Open the Ollama app |
+| Agent picks wrong tools / weird answers | Use `qwen3:14b` if your GPU can, and be specific |
+| Clips without captions | Whisper failed; see `data/engine.log`; try `whisper.model: base` |
+| Twitch download fails | `.venv` → `pip install -U yt-dlp` |
+| Phone QR doesn't load | Same Wi-Fi? Allow port 8766 in the firewall |
+| Build fails on Windows | Make sure the C++ Build Tools finished installing, reboot, rerun setup |
 
-Everything (videos, database) lives in `data/`. Delete it to start fresh.
+The engine also works without the desktop app: `python -m app.server` opens the same UI in your browser.

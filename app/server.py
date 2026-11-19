@@ -1,45 +1,116 @@
-"""Web UI + API. Run: python -m app.server  then open http://127.0.0.1:8000"""
+"""Engine API used by the desktop app (and by a normal browser as fallback).
+Run: python -m app.server   ->  http://127.0.0.1:8765"""
 import json
 import shutil
+import sys
 import threading
 import webbrowser
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, discover, llm, pipeline
+from . import agent, channels, config, db, discover, llm, phone, pipeline
 
-app = FastAPI(title="GTA Clipper")
-STATIC = config.ROOT / "app" / "static"
-app.mount("/static", StaticFiles(directory=STATIC), name="static")
+app = FastAPI(title="GTA Clipper engine")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"],
+    allow_methods=["*"], allow_headers=["*"],
+)
 app.mount("/media", StaticFiles(directory=config.CLIPS_DIR), name="media")
 
 
-@app.get("/")
-def index():
-    return FileResponse(STATIC / "index.html")
-
-
+# ------------------------------------------------------------------ status / board
 @app.get("/api/status")
 def status():
     cfg = config.load()
     tw = cfg.get("twitch") or {}
     return {
-        "config_file": "config.yaml" if (config.ROOT / "config.yaml").exists() else "config.example.yaml (copy it to config.yaml!)",
+        "config_file": "config.yaml" if (config.ROOT / "config.yaml").exists() else "config.example.yaml",
         "ffmpeg": bool(shutil.which("ffmpeg")),
         "ollama": llm.available(cfg),
         "model": (cfg.get("llm") or {}).get("model"),
         "twitch": bool(tw.get("client_id") and tw.get("client_secret")),
         "monetization_mode": bool((cfg.get("clipping") or {}).get("monetization_mode")),
+        "layout": (cfg.get("render") or {}).get("layout", "blur"),
         "queue": pipeline.queue_size(),
-        "accounts": {p: [a.get("name") for a in (lst or [])]
-                     for p, lst in (cfg.get("accounts") or {}).items()},
+        "channels": channels.all_channels(cfg),
         "streamers": [s.get("name") for s in cfg.get("streamers") or []],
+        "assets": str(config.ASSETS),
     }
 
 
+@app.get("/api/board")
+def board():
+    return pipeline.board()
+
+
+class Setting(BaseModel):
+    section: str
+    key: str
+    value: bool | str | int | float
+
+
+@app.post("/api/settings")
+def set_setting(s: Setting):
+    if (s.section, s.key) not in {("clipping", "monetization_mode"), ("render", "layout"),
+                                  ("render", "watermark"), ("clipping", "clips_per_source")}:
+        raise HTTPException(400, "not changeable from the app")
+    config.save_setting(s.section, s.key, s.value)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ agent chat
+def _chat_rows(after: int = 0):
+    rows = db.rows("SELECT * FROM chat WHERE id>? ORDER BY id", (after,))
+    actions = {a["id"]: a for a in db.rows("SELECT * FROM actions")}
+    for r in rows:
+        r["data"] = json.loads(r["data"] or "{}")
+        aid = r["data"].get("action_id")
+        if aid and aid in actions:
+            a = actions[aid]
+            r["action"] = {"id": aid, "status": a["status"], "summary": a["summary"],
+                           "result": json.loads(a["result"] or "{}") if a["result"] else None}
+    return rows
+
+
+@app.get("/api/chat")
+def get_chat(after: int = 0):
+    return _chat_rows(after)
+
+
+class Msg(BaseModel):
+    text: str
+
+
+@app.post("/api/chat")
+def post_chat(m: Msg):
+    if not m.text.strip():
+        raise HTTPException(400, "empty message")
+    first = agent.chat(m.text.strip())
+    return _chat_rows(first - 1)
+
+
+@app.delete("/api/chat")
+def clear_chat():
+    db.q("DELETE FROM chat")
+    return {"ok": True}
+
+
+@app.post("/api/actions/{aid}/confirm")
+def confirm(aid: int):
+    return agent.confirm(aid)
+
+
+@app.post("/api/actions/{aid}/cancel")
+def cancel(aid: int):
+    agent.cancel(aid)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ manual finding (fallback)
 @app.get("/api/discover/{what}")
 def find(what: str, streamer: str = ""):
     cfg = config.load()
@@ -57,30 +128,23 @@ def find(what: str, streamer: str = ""):
 
 class NewSource(BaseModel):
     url: str
-    kind: str = "vod"          # clip | vod | live | file
+    kind: str = "vod"
     streamer: str = ""
     title: str = ""
-    start: float | None = None  # vod: seconds
+    start: float | None = None
     end: float | None = None
-    minutes: int | None = None  # live: how long to record
+    minutes: int | None = None
 
 
 @app.post("/api/sources")
 def add_source(s: NewSource):
     cfg = config.load()
-    if cfg.get("only_listed_streamers", True) and s.kind != "file" and \
-            not config.streamer(cfg, s.streamer):
-        raise HTTPException(400, f"'{s.streamer}' isn't in your streamers list in config.yaml "
-                                 "(only_listed_streamers is on).")
-    opts = {"start": s.start, "end": s.end, "minutes": s.minutes}
-    sid = db.add_source(s.url, s.kind, s.streamer.lower(), s.title, opts)
+    if cfg.get("only_listed_streamers", True) and s.kind != "file" and not config.streamer(cfg, s.streamer):
+        raise HTTPException(400, f"'{s.streamer}' isn't in your streamers list in config.yaml")
+    sid = db.add_source(s.url, s.kind, s.streamer.lower(), s.title,
+                        {"start": s.start, "end": s.end, "minutes": s.minutes})
     pipeline.submit(pipeline.process_source, sid)
     return {"id": sid}
-
-
-@app.get("/api/sources")
-def list_sources():
-    return db.rows("SELECT * FROM sources ORDER BY id DESC LIMIT 100")
 
 
 @app.post("/api/sources/{sid}/retry")
@@ -90,13 +154,12 @@ def retry(sid: int):
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ clips
 @app.get("/api/clips")
 def list_clips(status: str = ""):
-    sql = ("SELECT c.*, s.streamer FROM clips c LEFT JOIN sources s ON s.id=c.source_id")
-    if status:
-        r = db.rows(sql + " WHERE c.status=? ORDER BY c.score DESC, c.id DESC", (status,))
-    else:
-        r = db.rows(sql + " ORDER BY c.id DESC LIMIT 300")
+    sql = "SELECT c.*, s.streamer FROM clips c LEFT JOIN sources s ON s.id=c.source_id"
+    r = (db.rows(sql + " WHERE c.status=? ORDER BY c.score DESC, c.id DESC", (status,)) if status
+         else db.rows(sql + " ORDER BY c.id DESC LIMIT 300"))
     for c in r:
         c["posts"] = json.loads(c["posts"] or "{}")
         c["video"] = f"/media/{c['id']}/final.mp4" if c["render_path"] else None
@@ -121,32 +184,45 @@ def edit_clip(cid: int, e: ClipEdit):
     changes = {k: v for k, v in e.model_dump().items() if v is not None}
     if changes:
         db.set_clip(cid, **changes)
-    needs_render = any(k in changes and changes[k] != old[k] for k in ("hook", "start", "end"))
-    if needs_render and not old["is_compilation"]:
+    needs = any(k in changes and changes[k] != old[k] for k in ("hook", "start", "end"))
+    if needs and not old["is_compilation"]:
         pipeline.submit(pipeline.rerender, cid)
-    return {"ok": True, "rerender": needs_render}
+    return {"ok": True, "rerender": needs}
 
 
-class Compile(BaseModel):
+class Ids(BaseModel):
     clip_ids: list[int]
 
 
 @app.post("/api/compilation")
-def compile_(c: Compile):
+def compile_(c: Ids):
     if len(c.clip_ids) < 2:
         raise HTTPException(400, "Pick at least 2 clips")
     pipeline.submit(pipeline.make_compilation, c.clip_ids)
     return {"ok": True}
 
 
-class Post(BaseModel):
-    platform: str
-    account: str
+class Publish(BaseModel):
+    channels: list[str]
 
 
-@app.post("/api/clips/{cid}/post")
-def post(cid: int, p: Post):
-    threading.Thread(target=pipeline.post, args=(cid, p.platform, p.account), daemon=True).start()
+@app.post("/api/clips/{cid}/publish")
+def publish(cid: int, p: Publish):
+    """Clicked by the person in the app = already confirmed."""
+    res = agent._publish(config.load(), [cid], p.channels)
+    if res.get("error"):
+        raise HTTPException(400, res["error"])
+    return agent.confirm(res["action_id"])
+
+
+class Posted(BaseModel):
+    key: str
+    link: str = ""
+
+
+@app.post("/api/clips/{cid}/mark_posted")
+def mark_posted(cid: int, p: Posted):
+    pipeline.mark_posted(cid, p.key, p.link)
     return {"ok": True}
 
 
@@ -155,14 +231,57 @@ def export(cid: int):
     return {"path": str(pipeline.export(cid))}
 
 
+@app.post("/api/clips/{cid}/phone")
+def to_phone(cid: int):
+    c = db.one("SELECT * FROM clips WHERE id=?", (cid,))
+    if not c or not c["render_path"]:
+        raise HTTPException(400, "clip not rendered yet")
+    path = pipeline.export(cid)
+    return phone.share(path, f"{c['title']}\n\n{pipeline.caption(config.load(), c)}")
+
+
+# ------------------------------------------------------------------ channels
+@app.get("/api/channels")
+def list_channels():
+    return channels.all_channels()
+
+
+class Channel(BaseModel):
+    platform: str
+    name: str
+    method: str = "browser"
+    creds: dict = {}
+
+
+@app.post("/api/channels")
+def save_channel(c: Channel):
+    try:
+        channels.save(c.platform, c.name, c.method, c.creds)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@app.delete("/api/channels/{cid}")
+def delete_channel(cid: int):
+    channels.delete(cid)
+    return {"ok": True}
+
+
+# UI last, so it doesn't shadow the API (lets the app also work in a normal browser)
+app.mount("/", StaticFiles(directory=config.UI_DIR, html=True), name="ui")
+
+
 def main():
     import uvicorn
 
     pipeline.start()
-    url = "http://127.0.0.1:8000"
-    print(f"\n  GTA Clipper running at {url}\n")
-    threading.Timer(1.5, lambda: webbrowser.open(url)).start()
-    uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")
+    phone.start()
+    url = f"http://127.0.0.1:{config.PORT}"
+    print(f"\n  GTA Clipper engine running at {url}\n")
+    if "--no-browser" not in sys.argv:
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host="127.0.0.1", port=config.PORT, log_level="warning")
 
 
 if __name__ == "__main__":

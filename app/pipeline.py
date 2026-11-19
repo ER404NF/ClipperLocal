@@ -177,21 +177,30 @@ def _record(cid, key, result):
     db.set_clip(cid, posts=json.dumps(posts), **({"status": status} if status else {}))
 
 
-def post(cid: int, platform: str, account: str):
+def check_allowed(cfg, c: dict, platform: str):
+    """Campaign rules: some campaigns only pay on certain platforms."""
+    if c["source_id"]:
+        src = db.one("SELECT streamer FROM sources WHERE id=?", (c["source_id"],))
+        s = config.streamer(cfg, src["streamer"]) if src else None
+        if s and s.get("allowed") and platform not in s["allowed"]:
+            raise RuntimeError(f"Campaign for {src['streamer']} doesn't allow {platform}")
+
+
+def post(cid: int, key: str):
+    """Uploads through the official API of an api-type channel."""
+    from . import channels
+
     cfg = config.load()
     c = db.one("SELECT * FROM clips WHERE id=?", (cid,))
-    key = f"{platform}:{account}"
-    acct = next((a for a in (cfg.get("accounts") or {}).get(platform) or []
-                 if a.get("name") == account), None)
+    platform = key.split(":")[0]
     _record(cid, key, {"ok": False, "msg": "uploading..."})
     try:
+        acct = channels.get(key, cfg)
         if acct is None:
-            raise RuntimeError(f"No {platform} account '{account}' in config.yaml")
-        if c["source_id"]:
-            src = db.one("SELECT streamer FROM sources WHERE id=?", (c["source_id"],))
-            s = config.streamer(cfg, src["streamer"])
-            if s and s.get("allowed") and platform not in s["allowed"]:
-                raise RuntimeError(f"Campaign for {src['streamer']} doesn't allow {platform}")
+            raise RuntimeError(f"No channel {key}")
+        if acct["method"] != "api":
+            raise RuntimeError("browser channel - use handoff")
+        check_allowed(cfg, c, platform)
         video = Path(c["render_path"])
         text = caption(cfg, c)
         if platform == "youtube":
@@ -209,3 +218,53 @@ def post(cid: int, platform: str, account: str):
     except Exception as e:
         traceback.print_exc()
         _record(cid, key, {"ok": False, "msg": str(e)[:400]})
+
+
+def handoff(cid: int, key: str) -> dict:
+    """Browser channel: export the file + caption so the person can drag it into
+    the account's upload page (which the app opens)."""
+    from . import channels
+
+    cfg = config.load()
+    c = db.one("SELECT * FROM clips WHERE id=?", (cid,))
+    ch = channels.get(key, cfg) or {}
+    platform = key.split(":")[0]
+    check_allowed(cfg, c, platform)
+    path = export(cid)
+    text = f"{c['title']}\n\n{caption(cfg, c)}"
+    _record(cid, key, {"ok": False, "handoff": True,
+                       "msg": "ready - drag the file into the upload page, paste the caption, post, then mark as posted"})
+    return {"clip_id": cid, "key": key, "file": str(path), "caption": text,
+            "url": channels.UPLOAD_URLS.get(platform), "title": f"{key} - upload",
+            "edits_tip": platform == "instagram"}
+
+
+def mark_posted(cid: int, key: str, link: str = ""):
+    _record(cid, key, {"ok": True, "msg": link or "posted by hand"})
+
+
+# ---------------------------------------------------------------- pipeline board
+STAGE_OF_SOURCE = {"queued": "finding", "downloading": "finding", "transcribing": "clipping",
+                   "finding": "clipping", "rendering": "editing"}
+
+
+def board() -> dict:
+    """Finding -> Clipping -> Editing -> Publishing, for the live pipeline view."""
+    stages = {"finding": [], "clipping": [], "editing": [], "publishing": []}
+    for s in db.rows("SELECT * FROM sources WHERE status NOT IN ('done') ORDER BY id DESC LIMIT 60"):
+        st = "error" if s["status"] == "error" else STAGE_OF_SOURCE.get(s["status"], "finding")
+        item = {"type": "source", "id": s["id"], "label": f"{s['streamer'] or 'video'} · {s['kind']}",
+                "detail": s["message"], "status": s["status"], "title": s["title"]}
+        stages["finding" if st == "error" else st].append(item)
+    for c in db.rows("SELECT c.*, s.streamer FROM clips c LEFT JOIN sources s ON s.id=c.source_id "
+                     "WHERE c.status IN ('rendering','ready','approved','posted','error') "
+                     "ORDER BY c.id DESC LIMIT 120"):
+        label = f"#{c['id']} {c['streamer'] or 'compilation'}"
+        item = {"type": "clip", "id": c["id"], "label": label, "status": c["status"],
+                "detail": c["hook"] or c["title"], "score": c["score"],
+                "posts": json.loads(c["posts"] or "{}")}
+        if c["status"] in ("rendering", "error"):
+            stages["editing"].append(item)
+        else:
+            stages["publishing"].append(item)
+    return stages

@@ -53,7 +53,7 @@ streamers:
 only_listed_streamers: true
 
 # --- Accounts to post to -----------------------------------------------------
-# Leave a platform empty to just export files for manual posting (data/export/).
+# Easiest: add accounts in the app (Channels page). You can also list API accounts here.
 accounts:
   youtube: []
   #  - name: "main"
