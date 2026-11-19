@@ -1,0 +1,76 @@
+"""AI models page: what's installed in Ollama, downloads with progress, GPU memory."""
+import json
+import shutil
+import subprocess
+import threading
+
+import requests
+
+from . import config
+
+PULLS: dict[str, dict] = {}
+SUGGESTED = [
+    {"name": "qwen3.5:9b", "note": "Team model · fits 12 GB", "role": "team"},
+    {"name": "qwen3.6:27b", "note": "Smarter team model · needs 24 GB", "role": "team"},
+    {"name": "qwen3:8b", "note": "Older, lighter team model", "role": "team"},
+    {"name": "qwen3-vl:8b", "note": "Eyes: lets agents look at screenshots (optional)", "role": "vision"},
+]
+
+
+def _url():
+    return (config.load().get("llm") or {}).get("ollama_url", "http://localhost:11434")
+
+
+def installed() -> list[dict]:
+    try:
+        r = requests.get(f"{_url()}/api/tags", timeout=3)
+        return [{"name": m["name"], "size_gb": round(m.get("size", 0) / 1e9, 1)} for m in r.json().get("models", [])]
+    except Exception:
+        return []
+
+
+def gpu() -> dict:
+    if not shutil.which("nvidia-smi"):
+        return {}
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=5).stdout.strip().splitlines()[0]
+        name, used, total = [x.strip() for x in out.split(",")]
+        return {"name": name, "used_gb": round(int(used) / 1024, 1), "total_gb": round(int(total) / 1024, 1)}
+    except Exception:
+        return {}
+
+
+def pull(name: str):
+    if PULLS.get(name, {}).get("state") == "downloading":
+        return
+
+    def go():
+        PULLS[name] = {"state": "downloading", "pct": 0}
+        try:
+            with requests.post(f"{_url()}/api/pull", json={"name": name, "stream": True}, stream=True, timeout=None) as r:
+                for line in r.iter_lines():
+                    if not line:
+                        continue
+                    d = json.loads(line)
+                    if d.get("total"):
+                        PULLS[name]["pct"] = int(100 * d.get("completed", 0) / d["total"])
+                    if d.get("error"):
+                        raise RuntimeError(d["error"])
+            PULLS[name] = {"state": "installed", "pct": 100}
+        except Exception as e:
+            PULLS[name] = {"state": "error", "error": str(e)[:200]}
+    threading.Thread(target=go, daemon=True).start()
+
+
+def overview() -> dict:
+    from .team import ROLES
+    from .tools import ALLOWED
+    cfg = config.load()
+    return {"team_model": cfg["team"]["model"], "parallel": cfg["team"].get("parallel", 2), "installed": installed(),
+            "suggested": SUGGESTED, "pulls": PULLS, "gpu": gpu(),
+            "roles": [{"key": k, "name": r["name"], "team": r["team"], "job": r["job"], "refuses": r["refuses"],
+                       "tools": len(ALLOWED[k])} for k, r in ROLES.items()],
+            "helpers": {"whisper": (cfg.get("whisper") or {}).get("model", "small"),
+                        "vision": bool((cfg.get("browser") or {}).get("use_vision")),
+                        "search": (cfg.get("research") or {}).get("provider", "ddgs")}}

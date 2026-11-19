@@ -75,7 +75,7 @@ def process_source(sid: int):
             cid = db.add_clip(source_id=sid, start=m["start"], end=m["end"], score=m["score"],
                               hook=m.get("hook", ""), title=m.get("title", ""),
                               description=m.get("description", ""), reason=m.get("reason", ""),
-                              status="rendering")
+                              status="rendering", found_by=src.get("crew") or "")
             _render_clip(cfg, cid, video, segs, credit)
         db.set_source(sid, status="done", message=f"{len(moments)} clips ready for review")
     except Exception as e:
@@ -257,13 +257,13 @@ def board() -> dict:
                 "detail": s["message"], "status": s["status"], "title": s["title"]}
         stages["finding" if st == "error" else st].append(item)
     for c in db.rows("SELECT c.*, s.streamer FROM clips c LEFT JOIN sources s ON s.id=c.source_id "
-                     "WHERE c.status IN ('rendering','ready','approved','posted','error') "
+                     "WHERE c.status IN ('rendering','ready','approved','posted','error','queued_edit','editing','edited') "
                      "ORDER BY c.id DESC LIMIT 120"):
         label = f"#{c['id']} {c['streamer'] or 'compilation'}"
-        item = {"type": "clip", "id": c["id"], "label": label, "status": c["status"],
+        item = {"type": "clip", "id": c["id"], "label": label, "status": c["status"], "who": c["editor"] or c["found_by"],
                 "detail": c["hook"] or c["title"], "score": c["score"],
                 "posts": json.loads(c["posts"] or "{}")}
-        if c["status"] in ("rendering", "error"):
+        if c["status"] in ("rendering", "error", "queued_edit", "editing"):
             stages["editing"].append(item)
         else:
             stages["publishing"].append(item)

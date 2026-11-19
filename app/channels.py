@@ -30,12 +30,12 @@ API_FIELDS = {
 def _row(r: dict, source="app") -> dict:
     creds = json.loads(r.get("creds") or "{}")
     p = r["platform"]
-    ok = r["method"] == "browser" or all(
+    ok = r["method"] in ("browser", "phone") or all(
         creds.get(f) for f in API_FIELDS[p] if f not in ("privacy", "graph_url", "mode", "privacy_level")
     )
     return {
         "id": r.get("id"), "key": f"{p}:{r['name']}", "platform": p, "name": r["name"],
-        "method": r["method"], "source": source, "ready": ok,
+        "method": r["method"], "source": source, "ready": ok, "proxy": r.get("proxy") or "italy",
         "upload_url": UPLOAD_URLS[p], "home_url": HOME_URLS[p],
         "fields": {k: ("•••" if "token" in k and creds.get(k) else creds.get(k, "")) for k in API_FIELDS[p]}
         if r["method"] == "api" else {},
@@ -67,7 +67,7 @@ def get(key: str, cfg=None) -> dict | None:
     return None
 
 
-def save(platform: str, name: str, method: str, creds: dict | None = None):
+def save(platform: str, name: str, method: str, creds: dict | None = None, proxy: str = "italy"):
     if platform not in PLATFORMS:
         raise ValueError(f"platform must be one of {PLATFORMS}")
     name = name.strip()
@@ -81,11 +81,13 @@ def save(platform: str, name: str, method: str, creds: dict | None = None):
     if platform == "youtube" and method == "api":
         merged.setdefault("client_secrets", "secrets/youtube_client.json")
         merged.setdefault("token_file", f"secrets/youtube_{name}_token.json")
+    if method not in ("browser", "api", "phone"):
+        raise ValueError("method must be browser, api or phone")
     if old:
-        db.set_channel(old["id"], method=method, creds=json.dumps(merged))
+        db.set_channel(old["id"], method=method, creds=json.dumps(merged), proxy=proxy)
     else:
-        db.q("INSERT INTO channels(platform,name,method,creds,created_at) VALUES(?,?,?,?,?)",
-             (platform, name, method, json.dumps(merged), time.time()))
+        db.q("INSERT INTO channels(platform,name,method,creds,created_at,proxy) VALUES(?,?,?,?,?,?)",
+             (platform, name, method, json.dumps(merged), time.time(), proxy))
 
 
 def delete(cid: int):

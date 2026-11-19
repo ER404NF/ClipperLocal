@@ -65,10 +65,18 @@ def _caption_lines(words: list[dict], offset: float, max_words=3) -> list[tuple[
     return out
 
 
+# Where text can safely go on each app (pixels from top for the hook, from bottom for captions),
+# keeping clear of each app's buttons and caption area. Reels also keeps the hook inside the 3:4 grid crop.
+SAFE = {"tiktok": (230, 520), "reels": (270, 560), "shorts": (230, 470), None: (230, 420)}
+
+
 def write_ass(path: Path, length: float, hook: str, words: list[dict], offset: float,
-              footer: str, layout: str, captions: bool):
-    hook_margin = 680 if layout == "facecam" else 230
-    cap_margin = 420
+              footer: str, layout: str, captions: bool, platform: str | None = None):
+    hook_margin, cap_margin = SAFE.get(platform, SAFE[None])
+    if layout == "facecam":
+        hook_margin = max(hook_margin, 680)
+    if layout == "split":
+        cap_margin = 990  # captions sit on the seam between stream and filler
     lines = [_ass_header(hook_margin, cap_margin)]
     if hook:
         lines.append(f"Dialogue: 2,{_ts(0)},{_ts(min(length, 4.5))},Hook,,0,0,0,,{_esc(hook)}")
@@ -82,14 +90,30 @@ def write_ass(path: Path, length: float, hook: str, words: list[dict], offset: f
 
 
 def _filter(layout: str, fc: dict) -> str:
+    x, y, w, h = (float(fc.get(k, d)) for k, d in (("x", 0), ("y", 0), ("w", .25), ("h", .28)))
+    cam = f"crop=iw*{w}:ih*{h}:iw*{x}:ih*{y}"
     if layout == "facecam":
-        x, y, w, h = (float(fc.get(k, d)) for k, d in (("x", 0), ("y", 0), ("w", .25), ("h", .28)))
         return (
             "[0:v]split=2[a][b];"
-            f"[a]crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},scale={W}:640:force_original_aspect_ratio=increase,"
-            f"crop={W}:640,setsar=1[cam];"
+            f"[a]{cam},scale={W}:640:force_original_aspect_ratio=increase,crop={W}:640,setsar=1[cam];"
             f"[b]crop='min(iw,ih*27/32)':ih,scale={W}:1280,setsar=1[game];"
             "[cam][game]vstack,ass=subs.ass[v]"
+        )
+    if layout == "split":  # stream on top, our own filler gameplay below (input 1)
+        return (
+            f"[0:v]crop='min(iw,ih*9/8)':ih,scale={W}:960,setsar=1[top];"
+            f"[1:v]scale={W}:960:force_original_aspect_ratio=increase,crop={W}:960,setsar=1[bot];"
+            "[top][bot]vstack,ass=subs.ass[v]"
+        )
+    if layout == "crop":
+        return f"[0:v]crop='min(iw,ih*9/16)':ih,scale={W}:{H},setsar=1,ass=subs.ass[v]"
+    if layout == "bubble":  # gameplay full screen, facecam in a corner
+        return (
+            "[0:v]split=2[a][b];"
+            f"[a]crop='min(iw,ih*9/16)':ih,scale={W}:{H},setsar=1[bg];"
+            f"[b]{cam},scale=340:340:force_original_aspect_ratio=increase,crop=340:340,"
+            "pad=352:352:6:6:color=white,setsar=1[face];"
+            "[bg][face]overlay=W-w-40:150,ass=subs.ass[v]"
         )
     return (
         "[0:v]split=2[a][b];"
@@ -100,30 +124,43 @@ def _filter(layout: str, fc: dict) -> str:
     )
 
 
+def filler_file() -> Path | None:
+    from .config import FILLER_DIR
+    files = [p for p in FILLER_DIR.glob("*") if p.suffix.lower() in (".mp4", ".mov", ".mkv", ".webm")]
+    import random
+    return random.choice(files) if files else None
+
+
 ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
           "-r", "30", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
           "-movflags", "+faststart"]
 
 
 def render(cfg, source: Path, start: float, end: float, out_dir: Path, hook: str,
-           words: list[dict], credit: str = "") -> Path:
+           words: list[dict], credit: str = "", layout: str | None = None, platform: str | None = None,
+           out_name: str = "final.mp4") -> Path:
     r = cfg.get("render") or {}
-    layout = r.get("layout", "blur")
+    layout = layout or r.get("layout", "blur")
+    filler = filler_file() if layout == "split" else None
+    if layout == "split" and not filler:
+        layout = "blur"  # no filler footage yet: fall back
     out_dir.mkdir(parents=True, exist_ok=True)
     length = end - start
     footer = " | ".join(x for x in (credit, r.get("watermark", "")) if x)
-    write_ass(out_dir / "subs.ass", length, hook, words, start, footer, layout,
-              r.get("captions", True))
+    write_ass(out_dir / "subs.ass", length, hook, words, start, footer, layout, r.get("captions", True), platform)
 
-    out = out_dir / "final.mp4"
-    cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
-           "-i", str(source.resolve())]
+    out = out_dir / out_name
+    cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", str(source.resolve())]
+    n_inputs = 1
+    if filler:
+        cmd += ["-stream_loop", "-1", "-t", f"{length:.3f}", "-i", str(filler.resolve())]
+        n_inputs += 1
     audio_map = "0:a:0"
     if not _has_audio(source):
         cmd += ["-f", "lavfi", "-t", f"{length:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
-        audio_map = "1:a:0"
+        audio_map = f"{n_inputs}:a:0"
     cmd += ["-filter_complex", _filter(layout, r.get("facecam") or {}),
-            "-map", "[v]", "-map", audio_map, *ENCODE, "-shortest", "final.mp4"]
+            "-map", "[v]", "-map", audio_map, *ENCODE, "-shortest", out_name]
     p = subprocess.run(cmd, cwd=out_dir, capture_output=True, text=True)
     if p.returncode != 0 or not out.exists():
         raise RuntimeError(f"ffmpeg failed: {p.stderr[-800:]}")
