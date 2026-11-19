@@ -18,34 +18,34 @@ function Fail($msg) {
   Write-Host "Take a screenshot of this window and send it over." -ForegroundColor Red
   exit 1
 }
-function Winget($id, $name, $extra = @()) {
+function Install-Tool($id, $name, $extra = @()) {
   Write-Host "==> Installing $name" -ForegroundColor Cyan
-  winget install -e --id $id --accept-source-agreements --accept-package-agreements --silent @extra
+  winget.exe install -e --id $id --accept-source-agreements --accept-package-agreements --silent @extra
   Refresh-Path
 }
 
-if (-not (Has "winget")) { Fail "winget is missing. Open the Microsoft Store, update 'App Installer', then try again." }
+if (-not (Has "winget.exe")) { Fail "winget is missing. Open the Microsoft Store, update 'App Installer', then try again." }
 Refresh-Path
 
-if (-not (RealPython)) { Winget "Python.Python.3.12" "Python"; if (-not (RealPython)) {
+if (-not (RealPython)) { Install-Tool "Python.Python.3.12" "Python"; if (-not (RealPython)) {
   # the Store alias can still win; point straight at the installed Python
   $py = Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe","$env:ProgramFiles\Python3*\python.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($py) { $env:Path = (Split-Path $py.FullName) + ";" + $env:Path } } }
 if (-not (RealPython)) { Fail "Python didn't install. In Windows Settings search 'App execution aliases' and turn OFF both 'python' entries, then try again." }
 
-if (-not (Has "ffmpeg")) { Winget "Gyan.FFmpeg" "ffmpeg (video editing)" }
-if (-not (Has "ollama")) { Winget "Ollama.Ollama" "Ollama (runs the AI)" }
-if (-not (Has "git"))    { Winget "Git.Git" "Git (for updates)" }
-if (-not (Has "adb"))    { Winget "Google.PlatformTools" "adb (controls the Android phone)" }
-if (-not (Test-Path "$env:ProgramFiles\Tailscale\tailscale.exe")) { Winget "Tailscale.Tailscale" "Tailscale (private link to the Italy box)" }
-if (-not (Has "cargo"))  { Winget "Rustlang.Rustup" "Rust (builds the app)" }
+if (-not (Has "ffmpeg")) { Install-Tool "Gyan.FFmpeg" "ffmpeg (video editing)" }
+if (-not (Has "ollama")) { Install-Tool "Ollama.Ollama" "Ollama (runs the AI)" }
+if (-not (Has "git"))    { Install-Tool "Git.Git" "Git (for updates)" }
+if (-not (Has "adb"))    { Install-Tool "Google.PlatformTools" "adb (controls the Android phone)" }
+if (-not (Test-Path "$env:ProgramFiles\Tailscale\tailscale.exe")) { Install-Tool "Tailscale.Tailscale" "Tailscale (private link to the Italy box)" }
+if (-not (Has "cargo"))  { Install-Tool "Rustlang.Rustup" "Rust (builds the app)" }
 if (Has "rustup") { rustup default stable 2>$null | Out-Null }
 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $hasVC = (Test-Path $vswhere) -and (& $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
 if (-not $hasVC) {
   Write-Host "==> Installing C++ Build Tools (needed once to build the app, 10-20 min, be patient)" -ForegroundColor Cyan
-  winget install -e --id Microsoft.VisualStudio.2022.BuildTools --accept-source-agreements --accept-package-agreements `
+  winget.exe install -e --id Microsoft.VisualStudio.2022.BuildTools --accept-source-agreements --accept-package-agreements `
     --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 }
 Refresh-Path
