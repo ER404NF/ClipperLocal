@@ -113,19 +113,59 @@ export async function reviewChange(cid) {
     <div class="col"><b class="small">Checks</b>${(c.checks || []).map((k) => `<div class="small"><span class="${k.ok ? "ok-t" : "bad-t"}">${k.ok ? "✓" : "✕"}</span> ${esc(k.name)} ${k.detail ? `<span class="sub">· ${esc(k.detail.slice(0, 160))}</span>` : ""}</div>`).join("") || "<span class='sub small'>none</span>"}
     <b class="small">Files</b>${(c.files || []).map((f) => `<div class="mono"><span class="mut">${esc(f.file)}</span> <span class="ok-t">+${f.added}</span> <span class="bad-t">−${f.removed}</span></div>`).join("")}
     <details><summary class="small">Show code</summary><pre class="mono" data-diff style="max-height:300px;overflow:auto;background:#070707;padding:8px;border-radius:8px">loading…</pre></details>
-    <div class="row" style="margin-top:6px">${c.status === "review" ? `<button class="btn pri" data-apply="${c.id}">Apply &amp; restart engine</button><button class="btn" data-dis="${c.id}">Discard</button>` : c.status === "applied" ? `<button class="btn" data-undo="${c.id}">Undo this change</button>` : `<span class="pill">${esc(c.status)}</span>`}<button class="btn" data-close>Close</button></div></div>`);
+    <div data-preview-box></div>
+    <div class="row" style="margin-top:6px">${c.status === "review" ? `<button class="btn" data-preview="${c.id}">Preview live</button><button class="btn pri" data-apply="${c.id}">Apply &amp; save</button><button class="btn" data-dis="${c.id}">Discard</button>` : c.status === "applied" ? `<button class="btn" data-undo="${c.id}">Undo this change</button>` : `<span class="pill">${esc(c.status)}</span>`}<button class="btn" data-close>Close</button></div></div>`);
   api(`/api/changes/${cid}/diff`).then((t) => { const d = $("[data-diff]"); if (d) d.textContent = t || "(no code yet)"; }).catch(() => {});
   $("#modalBox").onclick = async (e) => {
     const t = e.target.closest("button"); if (!t) return;
-    if (t.dataset.close != null) closeModal();
-    if (t.dataset.apply) { const r = await guard(() => post(`/api/changes/${t.dataset.apply}/apply`)); if (r && r.ok) { closeModal(); restartEngine(); } }
-    if (t.dataset.dis) { await guard(() => post(`/api/changes/${t.dataset.dis}/discard`)); closeModal(); }
-    if (t.dataset.undo) { const r = await guard(() => post(`/api/changes/${t.dataset.undo}/undo`)); if (r && r.ok) { closeModal(); restartEngine(); } }
+    if (t.dataset.close != null) { stopPreview(); closeModal(); }
+    if (t.dataset.preview) {
+      const box = $("[data-preview-box]");
+      box.innerHTML = `<div class="small mut" style="margin:8px 0">Starting the changed app next to this one…</div>`;
+      t.disabled = true;
+      const r = await guard(() => post(`/api/changes/${t.dataset.preview}/preview`));
+      t.disabled = false;
+      if (r && r.url) {
+        box.innerHTML = `<div class="row small" style="margin:8px 0"><span class="pill">Preview · your real app is untouched</span>
+          <button class="btn sm" data-preview-full>Full screen</button></div>
+          <iframe src="${r.url}" title="Preview" style="width:100%;height:58vh;border:1px solid var(--line);border-radius:10px;background:var(--bg)"></iframe>`;
+        box.querySelector("[data-preview-full]").onclick = () => box.querySelector("iframe").requestFullscreen?.();
+      } else box.innerHTML = `<div class="small bad-t" style="margin:8px 0">${esc((r && r.error) || "Preview failed")}</div>`;
+    }
+    if (t.dataset.apply) { const r = await guard(() => post(`/api/changes/${t.dataset.apply}/apply`)); if (r && r.ok) { closeModal(); afterChange(r); } }
+    if (t.dataset.dis) { stopPreview(); await guard(() => post(`/api/changes/${t.dataset.dis}/discard`)); closeModal(); }
+    if (t.dataset.undo) { const r = await guard(() => post(`/api/changes/${t.dataset.undo}/undo`)); if (r && r.ok) { closeModal(); afterChange(r); } }
   };
 }
 
+function stopPreview() { fetch(`${API}/api/changes/preview`, { method: "DELETE" }).catch(() => {}); }
+
+// After apply/undo: screen-only changes just reload; Python changes restart the engine first.
+function afterChange(r) {
+  if (r.restart) restartEngine();
+  else { toast("Change applied. Reloading the screens…"); setTimeout(() => location.reload(), 900); }
+}
+
+async function waitForEngine(ms = 30000) {
+  const end = Date.now() + ms;
+  await new Promise((ok) => setTimeout(ok, 1500));
+  while (Date.now() < end) {
+    try { const r = await fetch(`${API}/api/health`, { cache: "no-store" }); if (r.ok) return true; } catch (e) {}
+    await new Promise((ok) => setTimeout(ok, 700));
+  }
+  return false;
+}
+
 export async function restartEngine() {
+  toast("Saving and restarting the engine to load the change…");
   const T = window.__TAURI__ && window.__TAURI__.core;
-  if (T) { await T.invoke("restart_engine"); toast("Restarting the engine to load the change…"); setTimeout(() => location.reload(), 4000); }
-  else toast("Restart the engine (close and reopen the app) to load the change.");
+  try {
+    if (T) await T.invoke("restart_engine");
+    else await fetch(`${API}/api/restart`, { method: "POST" });
+  } catch (e) {
+    try { await fetch(`${API}/api/restart`, { method: "POST" }); } catch (e2) {}
+  }
+  const ok = await waitForEngine();
+  if (ok) location.reload();
+  else toast("The engine didn't come back. Close and reopen ClipperLocal; if it still fails, Undo the change.");
 }

@@ -30,7 +30,8 @@ ROLES = {
                 "job": "Turn the operator's app change requests into a clear plan, coordinate Designer and Coder, recommend options.",
                 "refuses": "Clipping, editing, posting, or managing accounts (that's the production crew)."},
     "coder": {"name": "Coder", "team": "coding", "room": "coding",
-              "job": "Write and test changes to the app's Python engine and screens on a safe copy.",
+              "job": "Answer questions about how the app works by reading its code (with file:line facts), and write and "
+                     "test changes to the app's Python engine and screens on a safe copy.",
               "refuses": "Clipping, editing, posting, or design decisions without the Designer."},
     "designer": {"name": "Designer", "team": "coding", "room": "coding",
                  "job": "Make screen mockups and concepts for app changes and check the result matches the app's style.",
@@ -56,9 +57,25 @@ Rules:
 - When you learn something useful for the future, save it with brain_learn.
 - The operator is the manager. Accounts and money belong to the owner (his older brother) in Italy.
 
+{extra_rules}
 Now: {now}
 From the brain:
 {brain}"""
+
+
+CODE_FACTS = """
+Questions about the app ("can the production crew do X?", "where is Y?", "how does Z work?"):
+- You can read the app's real code. ALWAYS check it with app_overview, search_code and read_file BEFORE answering.
+- Answer only with what the code shows, and name the file and line, e.g. (app/crew.py:42). If the code doesn't show it,
+  say "the app can't do that yet" and offer to build it with start_change. Never guess how the app works.
+- To change the app, use start_change: it plans, shows concepts, builds on a safe copy and waits for Apply."""
+
+QUESTION = re.compile(r"\?\s*$|^(what|how|why|where|which|who|when|can|could|does|do|is|are|will|would|should|explain|tell me|show me)\b",
+                      re.I)
+
+
+def is_question(text: str) -> bool:
+    return bool(QUESTION.search((text or "").strip()))
 
 
 def _history(room: str, me: str, limit: int = 30) -> list[dict]:
@@ -78,7 +95,8 @@ def _history(room: str, me: str, limit: int = 30) -> list[dict]:
             elif r["content"]:  # a teammate speaking: shown as context, not as "me"
                 msgs.append({"role": "user", "content": f"[{author}]: {r['content']}"})
         elif r["role"] == "tool" and author == ROLES[me]["name"]:
-            msgs.append({"role": "tool", "content": r["content"][:4000], "tool_name": data.get("name", "")})
+            cap = 16000 if ROLES[me]["team"] == "coding" else 4000
+            msgs.append({"role": "tool", "content": r["content"][:cap], "tool_name": data.get("name", "")})
         elif r["role"] == "event":
             msgs.append({"role": "user", "content": f"[app] {r['content']}"})
     while msgs and msgs[0]["role"] == "tool":
@@ -86,12 +104,21 @@ def _history(room: str, me: str, limit: int = 30) -> list[dict]:
     return msgs
 
 
+def model_for(role: str | None, cfg: dict | None = None) -> tuple[str, int]:
+    """Production crew + Agent use the team model; the coding crew uses the coding model (if one is set)."""
+    t = (cfg or config.load())["team"]
+    if role and ROLES.get(role, {}).get("team") == "coding" and t.get("coding_model"):
+        return t["coding_model"], int(t.get("coding_ctx") or 32768)
+    return t["model"], int(t.get("ctx") or 12288)
+
+
 def call_model(messages: list, tools: list | None = None, json_mode: bool = False, temperature: float = 0.3,
-               images: list | None = None) -> dict:
+               images: list | None = None, role: str | None = None) -> dict:
     cfg = config.load()
-    url = (cfg.get("llm") or {}).get("ollama_url", "http://localhost:11434")
-    body = {"model": cfg["team"]["model"], "messages": messages, "stream": False, "think": False,
-            "options": {"temperature": temperature, "num_ctx": 16384}}
+    url = (cfg.get("llm") or {}).get("ollama_url", "http://127.0.0.1:11434")
+    model, ctx = model_for(role, cfg)
+    body = {"model": model, "messages": messages, "stream": False, "think": False, "keep_alive": "10m",
+            "options": {"temperature": temperature, "num_ctx": ctx}}
     if tools:
         body["tools"] = [{"type": "function", "function": t} for t in tools]
     if json_mode:
@@ -102,6 +129,8 @@ def call_model(messages: list, tools: list | None = None, json_mode: bool = Fals
     if r.status_code == 400 and "think" in r.text:
         body.pop("think")
         r = requests.post(f"{url}/api/chat", json=body, timeout=900)
+    if r.status_code == 404 and "not found" in r.text:
+        raise RuntimeError(f"The AI model '{model}' isn't downloaded yet. Open Models and press Download.")
     if r.status_code >= 400:
         raise RuntimeError(f"Ollama error {r.status_code}: {r.text[:300]}")
     m = r.json()["message"]
@@ -109,9 +138,9 @@ def call_model(messages: list, tools: list | None = None, json_mode: bool = Fals
     return m
 
 
-def ask_json(system: str, user: str, images: list | None = None) -> dict:
+def ask_json(system: str, user: str, images: list | None = None, role: str | None = None) -> dict:
     m = call_model([{"role": "system", "content": system}, {"role": "user", "content": user}], json_mode=True,
-                   temperature=0.4, images=images)
+                   temperature=0.4, images=images, role=role)
     text = m["content"]
     found = re.search(r"\{.*\}", text, flags=re.S)
     return json.loads(found.group(0) if found else text)
@@ -125,14 +154,21 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
     if user_text is not None:
         db.add_chat("user", user_text, room=room)
     schemas = tools.schemas_for(role)
+    checked_code, nudged = False, False
+    last_user = (db.one("SELECT content FROM chat WHERE room=? AND role='user' ORDER BY id DESC LIMIT 1", (room,)) or {})
+    asks_question = r["team"] == "coding" and is_question(last_user.get("content", ""))
     for _ in range(max_steps):
         query = user_text or (db.one("SELECT content FROM chat WHERE room=? ORDER BY id DESC LIMIT 1", (room,)) or {}).get("content", "")
         sys = SYSTEM.format(name=r["name"], job=r["job"], refuses=r["refuses"],
+                            extra_rules=CODE_FACTS if r["team"] == "coding" else "",
                             now=datetime.now().strftime("%Y-%m-%d %H:%M"), brain=brain.context_for(query or r["job"]))
         extra = tools.context_for(role)
         msgs = [{"role": "system", "content": sys + ("\n\nCurrent state:\n" + extra if extra else "")}] + _history(room, role)
         try:
-            m = call_model(msgs, schemas)
+            if asks_question and not checked_code and nudged:
+                msgs.append({"role": "user", "content": "[app] You haven't looked at the code yet. Call app_overview or "
+                                                        "search_code first, then answer with file:line references."})
+            m = call_model(msgs, schemas, role=role)
         except requests.ConnectionError:
             db.add_chat("assistant", "I can't reach the local AI. Open the Ollama app and try again.", {"error": True},
                         room=room, author=r["name"])
@@ -141,6 +177,9 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
             db.add_chat("assistant", f"AI error: {e}", {"error": True}, room=room, author=r["name"])
             return
         calls = m.get("tool_calls") or []
+        if not calls and asks_question and not checked_code and not nudged:
+            nudged = True  # one retry: make it read the code instead of answering from memory
+            continue
         if not calls:
             db.add_chat("assistant", m["content"] or "(no answer)", room=room, author=r["name"])
             return
@@ -153,6 +192,8 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
                     args = json.loads(args)
                 except Exception:
                     args = {}
+            if name in ("app_overview", "search_code", "read_file", "list_files"):
+                checked_code = True
             result, extra_data = tools.run(role, name, dict(args))
             db.add_chat("tool", json.dumps(result, default=str), {"name": name, "args": args, **extra_data},
                         room=room, author=r["name"])
@@ -167,6 +208,8 @@ def pick_responder(room: str, text: str) -> str:
         short = n.split()[-1]
         if f"@{n.replace(' ', '')}" in low.replace(" ", "") or f"@{short}" in low:
             return k
+    if room == "coding" and is_question(text):
+        return "coder"
     return TEAM_OF_ROOM[room][0]
 
 

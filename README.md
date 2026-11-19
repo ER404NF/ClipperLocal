@@ -38,23 +38,30 @@ write its own part. If you ask a clipper to change the app, it replies *"not my 
 the request to the coding crew.
 
 ## 1. Install (Windows, one time)
-Needs about 20 GB free disk and an NVIDIA GPU with 8 GB+ VRAM (recommended).
+Needs about 40 GB free disk (most of it is the two AI models) and ideally an NVIDIA GPU with 8 GB+.
 
-1. Right-click the zip → **Extract All…** (don't run it from inside the zip).
-2. In the extracted folder, double-click **`INSTALL ClipperLocal.bat`**. Click *Yes* when Windows asks for permission.
-   It installs everything (Python, ffmpeg, Ollama, Rust + C++ build tools, Git, adb, Tailscale), downloads the AI
-   model and builds the app. That takes 20-40 minutes the first time, all in one go.
-3. Open **ClipperLocal** from the new Desktop icon (or `Start ClipperLocal.bat`).
+1. Run **`ClipperLocal-Setup.exe`**. If Windows says *"Windows protected your PC"*, click **More info → Run anyway**
+   (the installer isn't code-signed, that's the only reason for the warning).
+2. Click through. The installer sets up everything by itself: Python, video tools (ffmpeg), phone tools (adb), Git,
+   the Ollama AI engine, WebView2 and the AI models. No Rust, no C++ tools, no winget, no command windows.
+   Windows asks once for permission (firewall rule for the phone + Tailscale). Saying *No* is fine.
+3. The first install takes 30-90 minutes, mostly downloading the AI models (~25 GB). The window shows progress.
+   **If it stops** (internet drop, PC restart), just run the installer again: it skips what's done and resumes downloads.
+4. Open **ClipperLocal** from the Desktop icon.
 
-To update later: `git pull`, then double-click `INSTALL ClipperLocal.bat` again.
+To update or repair later: run the newest `ClipperLocal-Setup.exe` again (Start menu → *Repair or update ClipperLocal*).
+Your clips, logins, settings and the team's brain are kept. Installed to `%LOCALAPPDATA%\ClipperLocal`.
 
-Mac and Linux work too (`./setup.sh`), but Windows is the main target.
+**AI models** (picked automatically for the PC; change them on the *AI models* page):
+| Who | Model | Why |
+|---|---|---|
+| Agent + Clipper A/B | `qwen3.5:9b` | sees screenshots, uses tools, fits fully in an 8 GB GPU, two agents at once |
+| Planner, Coder, Designer | `qwen3-coder:30b` | coding specialist; only ~3B of its 30B is active per word, so it runs from GPU + 32 GB RAM. Loads only when the coding crew works |
 
-> Don't want to compile? On GitHub: *Actions* → **Build desktop app** → Run workflow → download
-> `ClipperLocal.exe` into this folder. You still need `INSTALL ClipperLocal.bat` for Python + Ollama.
+Mac/Linux developers: `./setup.sh` still works. To build the Windows installers from Linux: `installer/build_installer.sh`.
 
 ## 2. First-time setup in the app
-1. **Settings → Italy box**: paste the address from the Italy box laptop and press *Check* (see `italy-box/README.md`).
+1. **Settings → Italy box**: paste the address that `ItalyBox-Setup.exe` showed on the Turin laptop and press *Check* (see `italy-box/README.md`).
 2. **Channels**: add each account (e.g. `tiktok:main`, `youtube:gta`). Pick a route for each one:
    *italy* (recommended), *direct*, or a custom proxy.
 3. **Browser**: open each account's tab once and **log in yourself**. Each tab keeps its own
@@ -77,12 +84,25 @@ Mac and Linux work too (`./setup.sh`), but Windows is the main target.
 - **Money** tracks campaign views and monetization progress (TikTok 10K followers / 100K views in 30d;
   YouTube 1,000 subs + 10M Shorts views in 90d).
 
+## Asking the coding crew about the app
+In **Coding crew**, ask anything about how the app works, e.g. *"can the production crew post to two accounts at once?"*.
+The Coder reads the app's real code before answering (it is made to check the code first), and names the file and line
+it found the answer in, like `app/crew.py:97`. If the code can't do it, it says so and offers to build it.
+
+## Changing the app while it's open
+1. Describe the change in **Coding crew**. The Planner plans it; for screen changes the Designer shows concepts to pick from.
+2. The Coder builds it on a **separate copy** of the app and runs checks. Your app keeps running normally.
+3. Press **Preview live**: the changed app opens inside the review window (with a copy of today's data) so you can click around.
+4. Press **Apply & save**: the change is saved as a new version. Screen-only changes appear instantly;
+   engine changes restart the engine by itself (~5 seconds). **Undo** puts the old version back the same way.
+
 ## Safety rules built in
 - No posting if the Italy box is offline or the traffic isn't coming out in Italy.
 - Limits on posts per account per day and minutes between posts. Posting only happens inside the window.
 - Tabs and the phone only go to the platform sites they need. The agents work with a goal and
   page hints, not by scrolling around.
-- The engine only listens on `127.0.0.1`. The phone share server only serves single files behind a random token.
+- The engine only listens on `127.0.0.1` and refuses commands coming from websites (only the app's own screens can
+  control it). The phone share server only serves single files behind a random token.
 - Coding crew changes go onto a separate git branch, get checked, and only go live after **you press Apply**.
   **Undo** reverts a change in one click. The crew can only touch `app/` and `desktop/ui/`.
 

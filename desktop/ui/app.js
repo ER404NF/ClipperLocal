@@ -1,5 +1,5 @@
 // ClipperLocal app shell: sidebar, router, engine boot, live refresh.
-import { $, ICON, api, esc, setAccent, state } from "./core.js";
+import { $, API, ICON, api, esc, setAccent, state } from "./core.js";
 import * as W from "./pages_work.js";
 import * as L from "./pages_live.js";
 import * as G from "./pages_grow.js";
@@ -56,11 +56,23 @@ async function loadStatus() {
 async function boot() {
   const t0 = Date.now();
   for (;;) {
-    try { await loadStatus(); break; } catch {}
-    $("#bootMsg").innerHTML = (Date.now() - t0) / 1000 < 25 ? "Starting the engine…" : "The engine isn't starting.<br>Did you run the setup script? Check <code>data/engine.log</code>.";
+    try {
+      if (API) {  // built-in copy inside the exe: switch to the live screens served by the engine
+        const r = await fetch(`${API}/api/health`, { cache: "no-store" });
+        if (r.ok) { location.replace(`${API}/`); return; }
+      } else { await loadStatus(); break; }
+    } catch {}
+    $("#bootMsg").innerHTML = (Date.now() - t0) / 1000 < 40 ? "Starting the engine…"
+      : "The engine isn't starting.<br>Run the ClipperLocal installer again (it repairs things). Details: <code>data/engine.log</code>.";
     await new Promise((r) => setTimeout(r, 700));
   }
   $("#boot").classList.add("hidden");
+  if (state.status.preview) {
+    const b = document.createElement("div");
+    b.textContent = "PREVIEW of a coding crew change · nothing here is saved";
+    b.style.cssText = "position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:99;background:var(--accent);color:#000;font:600 12px Inter,sans-serif;padding:4px 12px;border-radius:0 0 8px 8px";
+    document.body.appendChild(b);
+  }
   window.addEventListener("hashchange", route);
   route();
   setInterval(async () => {

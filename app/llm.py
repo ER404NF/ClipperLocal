@@ -6,7 +6,7 @@ import requests
 
 def available(cfg) -> bool:
     try:
-        url = (cfg.get("llm") or {}).get("ollama_url", "http://localhost:11434")
+        url = (cfg.get("llm") or {}).get("ollama_url", "http://127.0.0.1:11434")
         return requests.get(f"{url}/api/tags", timeout=2).ok
     except Exception:
         return False
@@ -14,7 +14,7 @@ def available(cfg) -> bool:
 
 def ask_json(cfg, system: str, user: str) -> dict:
     llm = cfg.get("llm") or {}
-    url = llm.get("ollama_url", "http://localhost:11434")
+    url = llm.get("ollama_url", "http://127.0.0.1:11434")
     body = {
         "model": llm.get("model", "qwen3:8b"),
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],

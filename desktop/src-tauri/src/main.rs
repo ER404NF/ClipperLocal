@@ -89,7 +89,10 @@ fn start_engine(root: &Path) -> Option<Child> {
     let _ = fs::create_dir_all(&data);
     let log = OpenOptions::new().create(true).append(true).open(data.join("engine.log")).ok();
     let mut cmd = Command::new(python_path(root));
-    cmd.args(["-m", "app.server", "--no-browser"]).current_dir(root);
+    cmd.args(["-m", "app.server", "--no-browser"])
+        .current_dir(root)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8");
     match log.and_then(|l| l.try_clone().ok().map(|c| (l, c))) {
         Some((out, err)) => {
             cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
@@ -104,6 +107,17 @@ fn start_engine(root: &Path) -> Option<Child> {
         cmd.creation_flags(0x0800_0000); // no console window
     }
     cmd.spawn().ok()
+}
+
+/// Minimal HTTP POST (empty body) to the local engine.
+fn engine_post(path: &str) -> bool {
+    let addr: SocketAddr = ([127, 0, 0, 1], ENGINE_PORT).into();
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let ok = write!(s, "POST {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").is_ok();
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    ok
 }
 
 /// Minimal HTTP GET to the local engine (no extra dependencies).
@@ -286,9 +300,15 @@ fn engine_info(state: State<AppState>) -> EngineInfo {
 fn restart_engine(state: State<AppState>) -> Result<(), String> {
     let root = state.root.clone().ok_or("app folder not found")?;
     let mut guard = state.engine.lock().map_err(|e| e.to_string())?;
-    if let Some(mut c) = guard.take() {
-        let _ = c.kill();
-        let _ = c.wait();
+    match guard.take() {
+        Some(mut c) => {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        // engine not started by us (or it restarted itself): ask it to stop
+        None => {
+            engine_post("/api/shutdown");
+        }
     }
     for _ in 0..20 {
         if !port_open(ENGINE_PORT) {
@@ -406,6 +426,22 @@ fn main() {
         ])
         .setup(|app| {
             poll_engine(app.handle().clone());
+            // Show the screens from the engine (read from disk), so changes the coding crew applies
+            // appear without rebuilding the app. Until the engine answers, the built-in copy shows a loading state.
+            let h = app.handle().clone();
+            std::thread::spawn(move || {
+                for _ in 0..240 {
+                    if port_open(ENGINE_PORT) && engine_get("/api/health").is_some() {
+                        if let Some(w) = h.get_webview_window("main") {
+                            if let Ok(url) = format!("http://127.0.0.1:{ENGINE_PORT}/").parse() {
+                                let _ = w.navigate(url);
+                            }
+                        }
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -418,6 +454,8 @@ fn main() {
             if let Some(mut c) = child {
                 let _ = c.kill();
                 let _ = c.wait();
+            } else {
+                engine_post("/api/shutdown");
             }
         }
     });

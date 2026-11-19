@@ -11,3 +11,8 @@ desktop/src-tauri/gen/
 ClipperLocal.exe
 clipperlocal-app
 brain/
+tools/
+*.exe
+*.dll
+dist/
+italy-box/proxy/target/

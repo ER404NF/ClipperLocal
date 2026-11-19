@@ -71,8 +71,13 @@ SCHEMAS = {
     "start_change": ("Start a change to the app: the Planner plans, the Designer makes concepts if it's visual, the Coder builds on a safe copy.",
                      {**S(request=STR), "required": ["request"]}),
     "list_changes": ("Recent app changes and their status.", S()),
-    "list_files": ("List files of the app (only app/ and desktop/ui/).", S(folder=STR)),
-    "read_file": ("Read one file of the app (only app/ and desktop/ui/).", {**S(path=STR), "required": ["path"]}),
+    "app_overview": ("FACTS about the app: every agent with its job and exact tools, every Python module with its functions "
+                     "(name:line), every screen file. Use this first for 'can the app/crew do X?' questions.", S()),
+    "search_code": ("Search the app's code (like grep). Returns file:line: text for each match. pattern = words or regex; "
+                    "folder optional, e.g. 'app/' or 'desktop/ui/'.", {**S(pattern=STR, folder=STR), "required": ["pattern"]}),
+    "list_files": ("List the app's code files.", S(folder=STR)),
+    "read_file": ("Read a code file with line numbers (300 lines at a time; use start/end for other parts).",
+                  {**S(path=STR, start=INT, end=INT), "required": ["path"]}),
 }
 
 COMMON = ["status", "pipeline", "list_clips", "handoff", "brain_search", "brain_read", "brain_write", "brain_learn"]
@@ -83,12 +88,12 @@ ALLOWED = {
     "agent": COMMON + ["autopilot_status", "set_mode", "send_to_phone_qr", "web_search"],
     "clipper_a": COMMON + PRODUCTION,
     "clipper_b": COMMON + PRODUCTION,
-    "planner": COMMON + ["start_change", "list_changes", "list_files", "read_file"],
-    "coder": COMMON + ["list_changes", "list_files", "read_file"],
-    "designer": COMMON + ["list_changes", "list_files", "read_file"],
+    "planner": COMMON + ["start_change", "list_changes", "app_overview", "search_code", "list_files", "read_file"],
+    "coder": COMMON + ["start_change", "list_changes", "app_overview", "search_code", "list_files", "read_file"],
+    "designer": COMMON + ["start_change", "list_changes", "app_overview", "search_code", "list_files", "read_file"],
 }
 OWNER_TEAM = {t: "production" for t in PRODUCTION}
-OWNER_TEAM.update({"start_change": "coding", "list_changes": "coding", "list_files": "coding", "read_file": "coding"})
+OWNER_TEAM.update({t: "coding" for t in ("start_change", "list_changes", "app_overview", "search_code", "list_files", "read_file")})
 
 
 def schemas_for(role: str) -> list[dict]:
@@ -322,7 +327,13 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
             return {"files": codecrew.list_files(args.get("folder", ""))}, {}
         if name == "read_file":
             from . import codecrew
-            return {"path": args["path"], "text": codecrew.read_file(args["path"])}, {}
+            return codecrew.read_lines(args["path"], args.get("start", 1), args.get("end", 0)), {}
+        if name == "search_code":
+            from . import codecrew
+            return codecrew.search_code(args["pattern"], args.get("folder", "")), {}
+        if name == "app_overview":
+            from . import codecrew
+            return codecrew.overview(), {}
     except PermissionError as e:
         return {"error": str(e)}, {}
     except Exception as e:

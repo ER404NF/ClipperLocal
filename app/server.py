@@ -1,6 +1,8 @@
 """ClipperLocal engine API (used by the desktop app; also works in a normal browser).
 Run: python -m app.server   ->  http://127.0.0.1:8765"""
 import json
+import os
+import subprocess
 import shutil
 import sys
 import threading
@@ -18,8 +20,18 @@ from . import (autopilot, brain, browser_ctl, channels, codecrew, config, crew, 
                network, phone, pipeline, team, tools)
 
 app = FastAPI(title="ClipperLocal engine")
-app.add_middleware(CORSMiddleware, allow_origins=["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"],
-                   allow_methods=["*"], allow_headers=["*"])
+TRUSTED_ORIGINS = {"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
+                   f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}", "http://127.0.0.1:8798", "null"}
+app.add_middleware(CORSMiddleware, allow_origins=sorted(TRUSTED_ORIGINS - {"null"}), allow_methods=["*"], allow_headers=["*"])
+
+
+@app.middleware("http")
+async def only_our_screens(request, call_next):
+    """Websites open in a normal browser can't drive the engine: requests that change things must come from the app."""
+    origin = request.headers.get("origin")
+    if request.method not in ("GET", "HEAD", "OPTIONS") and origin and origin not in TRUSTED_ORIGINS:
+        return Response("Forbidden", status_code=403)
+    return await call_next(request)
 app.mount("/media", StaticFiles(directory=config.CLIPS_DIR), name="media")
 
 
@@ -39,6 +51,8 @@ def status():
     tw = cfg.get("twitch") or {}
     return {"config_file": "config.yaml" if (config.ROOT / "config.yaml").exists() else "config.example.yaml",
             "ffmpeg": bool(shutil.which("ffmpeg")), "ollama": llm.available(cfg), "model": cfg["team"]["model"],
+            "coding_model": cfg["team"].get("coding_model") or cfg["team"]["model"],
+            "preview": os.environ.get("CLIPPERLOCAL_PREVIEW") == "1", "git": codecrew.git_ok(),
             "twitch": bool(tw.get("client_id") and tw.get("client_secret")),
             "monetization_mode": bool((cfg.get("clipping") or {}).get("monetization_mode")),
             "layout": (cfg.get("render") or {}).get("layout", "blur"), "queue": pipeline.queue_size(),
@@ -55,7 +69,7 @@ def board():
 
 
 SETTABLE = {("clipping", "monetization_mode"), ("clipping", "clips_per_source"), ("render", "layout"), ("render", "watermark"),
-            ("render", "captions"), ("team", "model"), ("team", "parallel"), ("network", "italy_box_proxy"),
+            ("render", "captions"), ("team", "model"), ("team", "coding_model"), ("team", "parallel"), ("network", "italy_box_proxy"),
             ("network", "expect_country"), ("phone", "serial"), ("phone", "edits_package"), ("research", "provider"),
             ("research", "brave_key"), ("browser", "use_vision"), ("browser", "mode"), ("ui", "accent"),
             ("autopilot", "enabled"), ("autopilot", "timezone"), ("autopilot", "window_start"), ("autopilot", "window_end"),
@@ -663,6 +677,36 @@ def change_discard(cid: int):
     return codecrew.discard(cid)
 
 
+@app.post("/api/changes/{cid}/preview")
+def change_preview(cid: int):
+    return codecrew.preview_start(cid)
+
+
+@app.delete("/api/changes/preview")
+def change_preview_stop():
+    codecrew.preview_stop()
+    return {"ok": True}
+
+
+@app.post("/api/restart")
+def restart():
+    """Restart the engine (used when the app runs without the desktop shell). The new engine waits for the port."""
+    if os.environ.get("CLIPPERLOCAL_PREVIEW") == "1":
+        return {"error": "preview engines don't restart"}
+    codecrew.preview_stop()
+    args = [a for a in sys.argv[1:] if a != "--no-browser"] + ["--no-browser"]
+    subprocess.Popen([sys.executable, "-m", "app.server", *args], cwd=config.ROOT, env={**os.environ, "CLIPPERLOCAL_WAIT_PORT": "1"})
+    threading.Timer(0.6, lambda: os._exit(0)).start()
+    return {"ok": True}
+
+
+@app.post("/api/shutdown")
+def shutdown():
+    codecrew.preview_stop()
+    threading.Timer(0.3, lambda: os._exit(0)).start()
+    return {"ok": True}
+
+
 @app.get("/api/changes/{cid}/diff", response_class=Response)
 def change_diff(cid: int):
     return Response(codecrew.diff(cid), media_type="text/plain")
@@ -672,8 +716,27 @@ def change_diff(cid: int):
 app.mount("/", StaticFiles(directory=config.UI_DIR, html=True), name="ui")
 
 
+def _wait_for_port(port: int, seconds: float = 15):
+    import socket
+    end = time.time() + seconds
+    while time.time() < end:
+        with socket.socket() as sk:
+            if sk.connect_ex(("127.0.0.1", port)) != 0:
+                return
+        time.sleep(0.3)
+
+
 def main():
     import uvicorn
+    if os.environ.pop("CLIPPERLOCAL_WAIT_PORT", None):
+        _wait_for_port(config.PORT)
+    cfg = config.load()
+    if os.environ.get("CLIPPERLOCAL_PREVIEW") != "1":
+        from . import winenv
+        threading.Thread(target=winenv.ensure_ollama, kwargs={"url": cfg["llm"].get("ollama_url", "http://127.0.0.1:11434"),
+                                                             "parallel": int(cfg["team"].get("parallel") or 2)},
+                         daemon=True).start()
+        threading.Thread(target=codecrew.ensure_repo, daemon=True).start()
     if "--no-workers" not in sys.argv:
         pipeline.start()
         phone.start()

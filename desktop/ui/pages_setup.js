@@ -103,7 +103,7 @@ export const formats = {
 // ------------------------------------------------------------------ AI models
 export const models = {
   render(el) {
-    el.innerHTML = header("AI models", "One local model runs the whole team. Each agent is that model with its own job, rules and brain access.", `<span class="small" data-ol></span>`) +
+    el.innerHTML = header("AI models", "Two local models: one for the Agent + production crew, one for the coding crew. Each agent has its own job, rules and brain access.", `<span class="small" data-ol></span>`) +
       `<div class="page"><div class="pagepad" data-body></div></div>`;
     this.refresh(el, true);
   },
@@ -114,7 +114,8 @@ export const models = {
     const have = new Set(m.installed.map((x) => x.name));
     const g = m.gpu || {};
     $("[data-body]", el).innerHTML = `<section class="card pad row" style="gap:24px">
-        <label class="f" style="flex:1 1 260px">Team model<select data-team>${[...new Set([m.team_model, ...m.suggested.filter((s) => s.role === "team").map((s) => s.name), ...m.installed.map((x) => x.name)])].map((n) => `<option ${n === m.team_model ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+        <label class="f" style="flex:1 1 220px">Agent + production crew<select data-team>${[...new Set([m.team_model, ...m.suggested.filter((s) => s.role === "team").map((s) => s.name), ...m.installed.map((x) => x.name)])].map((n) => `<option ${n === m.team_model ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+        <label class="f" style="flex:1 1 220px">Coding crew<select data-coding>${[...new Set([m.coding_model, ...m.suggested.map((s) => s.name), ...m.installed.map((x) => x.name)])].map((n) => `<option ${n === m.coding_model ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
         <div class="col" style="flex:2 1 340px;gap:8px"><div class="row small"><b>GPU memory</b><span class="mut" style="margin-left:auto">${g.name ? `${esc(g.name)} · ${g.used_gb} of ${g.total_gb} GB used` : "no NVIDIA GPU found (runs on CPU or Mac GPU)"}</span></div>
           ${g.total_gb ? `<div class="bar" style="height:10px"><span style="width:${(100 * g.used_gb) / g.total_gb}%"></span></div>` : ""}</div>
         <label class="f">Agents working at once<input type="number" min="1" max="4" data-par value="${m.parallel}" style="width:90px"></label></section>
@@ -130,7 +131,8 @@ export const models = {
   bind(el) {
     el.addEventListener("change", async (e) => {
       const t = e.target;
-      if (t.matches("[data-team]")) { await guard(() => post("/api/settings", { section: "team", key: "model", value: t.value })); toast("Team model set. Download it if it isn't installed."); }
+      if (t.matches("[data-team]")) { await guard(() => post("/api/settings", { section: "team", key: "model", value: t.value })); toast("Crew model set. Download it if it isn't installed."); }
+      if (t.matches("[data-coding]")) { await guard(() => post("/api/settings", { section: "team", key: "coding_model", value: t.value })); toast("Coding model set. Download it if it isn't installed."); }
       if (t.matches("[data-par]")) { await guard(() => post("/api/settings", { section: "team", key: "parallel", value: +t.value })); toast("Saved. Ollama must allow this many at once (setup sets it)."); }
       if (t.matches("[data-vision]")) await guard(() => post("/api/settings", { section: "browser", key: "use_vision", value: t.checked }));
     });
@@ -221,12 +223,12 @@ export const brain = {
 // ------------------------------------------------------------------ Coding crew
 export const coding = {
   render(el) {
-    el.innerHTML = header("Coding crew", "Planner, Coder and Designer change the app with you · team model, coding roles",
+    el.innerHTML = header("Coding crew", "Ask how the app works (they read the real code) or describe a change · Planner, Coder, Designer",
       `<span class="row">${av("Planner", 26)}${av("Coder", 26)}${av("Designer", 26)}</span>`) +
       `<div class="page"><div class="split" style="height:100%"><section class="main" data-room style="height:100%"></section>
        <aside class="sidepanel" aria-label="Changes"><b>Changes</b><div data-changes class="col"></div>
          <div class="card pad col small mut"><b style="color:var(--paper);font-size:13px">Safe by default</b><div>Works on a separate copy of the app</div><div>Nothing changes until you press Apply</div><div>Every change can be undone in one click</div><div>Only touches the engine and screens, never the app shell</div></div></aside></div></div>`;
-    chatRoom($("[data-room]", el), "coding", { placeholder: "Describe a change to the app, or @Planner @Coder @Designer",
+    chatRoom($("[data-room]", el), "coding", { placeholder: "Ask how the app works, or describe a change · @Planner @Coder @Designer",
       suggestions: ["Add a calendar page with every scheduled post this week", "Make the clip cards show which account they went to", "Add a dark/light toggle"] });
     this.refresh(el);
   },

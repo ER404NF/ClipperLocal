@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+
+from . import winenv  # noqa: F401  (must run first: UTF-8, tool paths, quiet subprocesses on Windows)
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,7 +23,7 @@ for d in (DATA, SOURCES_DIR, CLIPS_DIR, EXPORT_DIR, FILLER_DIR, BRAIN_DIR, DATA 
 SETTINGS = DATA / "settings.json"  # toggles changed from the app override config.yaml
 
 DEFAULTS = {
-    "team": {"model": "qwen3.5:9b", "parallel": 2},
+    "team": {"model": "qwen3.5:9b", "coding_model": "qwen3-coder:30b", "parallel": 2, "ctx": 12288, "coding_ctx": 32768},
     "autopilot": {"enabled": False, "timezone": "Europe/Istanbul", "window_start": "16:00", "window_end": "22:00",
                   "max_per_account_per_day": 2, "require_italy_box": True, "min_score": 6.0, "gap_minutes": 15},
     "network": {"italy_box_proxy": "", "expect_country": "IT"},

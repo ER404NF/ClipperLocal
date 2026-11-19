@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The app's own screens (main window + the account tab strip). Account web pages get no app access.",
+  "description": "The app's own screens (main window, served by the local engine, + the account tab strip). Account web pages get no app access.",
   "windows": [
     "main"
   ],
@@ -10,5 +10,11 @@
   ],
   "webviews": [
     "tabstrip"
-  ]
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:8765/*",
+      "http://127.0.0.1:8765"
+    ]
+  }
 }

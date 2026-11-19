@@ -18,7 +18,7 @@ team:
   parallel: 2            # two agents think at the same time (setup sets OLLAMA_NUM_PARALLEL=2)
 
 llm:
-  ollama_url: "http://localhost:11434"
+  ollama_url: "http://127.0.0.1:11434"
 
 whisper:
   # tiny | base | small | medium | large-v3   (bigger = better captions, slower)
