@@ -141,7 +141,9 @@ the chat: *"Today I found this campaign on this site. Here is how to apply."*
   Publish button and stops there, so you can watch a real run without publishing anything.
 - **Animated edits (optional).** The built-in ffmpeg edits do layouts, captions, hooks and credits. **Setup check → Animated
   edits (Remotion)** can also install Node.js, Remotion and its browser (about 600 MB) for animated hooks, pop-in word
-  captions and a progress bar; switch it on in Settings → Video engine. If Remotion fails, the edit is made with ffmpeg.
+  captions and a progress bar; switch it on in Settings → Video engine. If Remotion fails, the edit is made with ffmpeg instead.
+  It is slower than ffmpeg: about one minute per 6-8 second version on a laptop, and each clip has three versions (TikTok, Reels,
+  Shorts), so ffmpeg stays the default.
   Remotion is free for individuals and teams up to 3 people; larger companies need a license (remotion.dev/license).
 
 ## Safety rules built in
@@ -163,8 +165,8 @@ the chat: *"Today I found this campaign on this site. Here is how to apply."*
   - campaign scouting on the real web: the page reading and the AI's extraction were tested on sample pages with a local
     8B model (correct, and every quote verified), but real campaign sites (e.g. Whop) may need their listing address
     added in the search settings, and reading ten pages takes several minutes on a laptop GPU
-  - the Remotion engine: the composition, the CLI call and the ffmpeg fallback are written and tested with stand-ins, but a
-    real Remotion render has not been run yet (it needs the 600 MB download)
+  - the Remotion engine on a real game clip: it was installed by the app's own step and rendered for all five layouts on a
+    test video (hook, word-highlight captions, credit, progress bar and audio all checked), but not on real stream footage
   - reading post links and the dry-run stop on the real TikTok, YouTube and Instagram/Edits screens
   - the real TikTok, YouTube and Instagram/Edits screens. These sites change, so expect to tune `app/playbooks.py`.
   - Whisper captions and the Italy box
