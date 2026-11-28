@@ -71,6 +71,9 @@ CREATE TABLE IF NOT EXISTS stats (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   channel TEXT, metric TEXT, value REAL, goal REAL, created_at REAL
 );
+CREATE TABLE IF NOT EXISTS tab_ports (
+  key TEXT PRIMARY KEY, port INTEGER UNIQUE
+);
 CREATE TABLE IF NOT EXISTS submissions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   opp_id INTEGER, clip_id INTEGER, channel TEXT DEFAULT '', link TEXT DEFAULT '',
@@ -178,3 +181,18 @@ def campaign_allowlist() -> list[dict]:
     except Exception:
         pass
     return out
+
+
+def tab_port(key: str, base: int = 9301) -> int:
+    """The DevTools port of an account's browser tab. Assigned the first time the account is seen and never changed or reused,
+    so adding or removing an account can't make the crew attach to another account's tab."""
+    with _lock:
+        r = one("SELECT port FROM tab_ports WHERE key=?", (key,))
+        if r:
+            return r["port"]
+        used = {x["port"] for x in rows("SELECT port FROM tab_ports")}
+        port = base
+        while port in used:
+            port += 1
+        q("INSERT INTO tab_ports(key, port) VALUES(?, ?)", (key, port))
+        return port

@@ -69,9 +69,9 @@ def tabs() -> list[dict]:
     cfg = config.load()
     proxy = network.proxy_url(cfg)
     out = []
-    for i, ch in enumerate(sorted(channels.all_channels(cfg), key=lambda c: c["key"])):
+    for ch in sorted(channels.all_channels(cfg), key=lambda c: c["key"]):
         out.append({"key": ch["key"], "platform": ch["platform"], "name": ch["name"], "home_url": ch["home_url"],
-                    "upload_url": ch["upload_url"], "cdp_port": TAB_BASE_PORT + i,
+                    "upload_url": ch["upload_url"], "cdp_port": db.tab_port(ch["key"], TAB_BASE_PORT),
                     "proxy": proxy if ch.get("proxy", "italy") == "italy" else (ch.get("proxy") if ch.get("proxy") not in ("", "direct") else ""),
                     "profile": str(config.DATA / "profiles" / ch["key"].replace(":", "_"))})
     # the Agent's own research browser: its own profile, no account, direct connection (not the Italy box)
