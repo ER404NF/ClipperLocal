@@ -18,7 +18,7 @@ STAGE=dist/stage
 rm -rf "$STAGE" && mkdir -p "$STAGE/tools" "$STAGE/installer"
 # app code (what git tracks, minus things Windows doesn't use)
 git ls-files -co --exclude-standard \
-  | grep -v -E '^(\.github/|\.gitattributes|setup\.sh|run\.sh|installer/(build_installer\.sh|clipperlocal\.nsi|uv\.exe)|italy-box/(proxy/|italybox\.nsi)|desktop/src-tauri/(icons|capabilities|Cargo\.|build\.rs|gen/))' \
+  | grep -v -E '^(\.github/|\.gitattributes|\.gitignore|tests/|setup\.sh|run\.sh|installer/(build_installer\.sh|clipperlocal\.nsi|uv\.exe)|italy-box/(proxy/|italybox\.nsi)|desktop/src-tauri/(icons|capabilities|Cargo\.|build\.rs|gen/))' \
   | while read -r f; do [ -f "$f" ] && mkdir -p "$STAGE/$(dirname "$f")" && cp "$f" "$STAGE/$f"; done
 cp "$REL/clipperlocal.exe" "$STAGE/ClipperLocal.exe"
 [ -f "$REL/WebView2Loader.dll" ] && cp "$REL/WebView2Loader.dll" "$STAGE/WebView2Loader.dll"  # only the gnu build needs it; msvc links it in
