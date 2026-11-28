@@ -1,0 +1,103 @@
+# Builds the two Windows installers and publishes them on the repo's Releases page.
+#
+#   Release:  bump "version" in desktop/src-tauri/tauri.conf.json and desktop/src-tauri/Cargo.toml, commit,
+#             then   git tag v0.5.0 && git push origin v0.5.0
+#             The installers appear under Releases -> Latest, and the README's Download link serves them.
+#   Test:     Actions tab -> "Release installers" -> Run workflow. Builds everything and keeps the installers
+#             as a downloadable artifact, without publishing a release.
+name: Release installers
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          app=$(grep -m1 '"version"' desktop/src-tauri/tauri.conf.json | sed 's/.*: "\(.*\)".*/\1/')
+          crate=$(grep -m1 '^version' desktop/src-tauri/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          tag="${GITHUB_REF_NAME#v}"
+          echo "tag=$tag tauri.conf.json=$app Cargo.toml=$crate"
+          [ "$tag" = "$app" ] && [ "$tag" = "$crate" ] || { echo "::error::Tag v$tag does not match the version in tauri.conf.json ($app) and Cargo.toml ($crate)"; exit 1; }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop/src-tauri
+            italy-box/proxy
+
+      - name: Install NSIS (makensis)
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          Add-Content $env:GITHUB_PATH "C:\Program Files (x86)\NSIS"
+
+      - name: Get uv (the installer uses it to set up Python)
+        shell: bash
+        run: |
+          gh release download --repo astral-sh/uv --pattern 'uv-x86_64-pc-windows-msvc.zip' --output uv.zip
+          unzip -o -q uv.zip -d uv_tmp
+          cp "$(find uv_tmp -name uv.exe | head -1)" installer/uv.exe
+          ./installer/uv.exe --version
+
+      - name: Build the app and both installers
+        shell: bash
+        run: bash installer/build_installer.sh
+
+      - name: Check the installers and write checksums
+        shell: bash
+        run: |
+          cd dist
+          for f in ClipperLocal-Setup.exe ItalyBox-Setup.exe; do
+            [ -f "$f" ] || { echo "::error::$f was not built"; exit 1; }
+            size=$(stat -c %s "$f")
+            echo "$f: $size bytes"
+            [ "$size" -gt 100000 ] || { echo "::error::$f is suspiciously small"; exit 1; }
+          done
+          sha256sum ClipperLocal-Setup.exe ItalyBox-Setup.exe | tee SHA256SUMS.txt
+
+      - name: Keep the installers as a build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers
+          path: |
+            dist/ClipperLocal-Setup.exe
+            dist/ItalyBox-Setup.exe
+            dist/SHA256SUMS.txt
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/ClipperLocal-Setup.exe
+            dist/ItalyBox-Setup.exe
+            dist/SHA256SUMS.txt
+          body: |
+            ## Install
+            1. Download **ClipperLocal-Setup.exe** below and double-click it.
+            2. If Windows says *"Windows protected your PC"*, click **More info → Run anyway** (the installer is not code-signed yet).
+            3. Open **ClipperLocal** from the Desktop icon. The app shows what still needs setting up.
+
+            **ItalyBox-Setup.exe** is only for the second laptop that relays traffic through Italy (see `italy-box/README.md`).
+            `SHA256SUMS.txt` lets you check the downloads. Running a newer ClipperLocal-Setup.exe over an old install updates it and keeps your data.

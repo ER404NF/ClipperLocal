@@ -1,0 +1,37 @@
+# Quick checks on every push and pull request: Python compiles, screens parse, the smoke tests pass.
+name: Checks
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Python compiles
+        run: python -m compileall -q app installer
+
+      - name: Screens parse (JavaScript modules)
+        run: |
+          for f in desktop/ui/*.js; do
+            cp "$f" "/tmp/check.mjs"
+            node --check /tmp/check.mjs || { echo "::error file=$f::syntax error"; exit 1; }
+          done
+
+      - name: Shell scripts parse
+        run: for f in installer/build_installer.sh setup.sh run.sh italy-box/setup-italy-box.sh; do bash -n "$f"; done
+
+      - name: Smoke tests
+        run: |
+          pip install -r requirements.txt pytest
+          pytest -q tests

@@ -293,7 +293,20 @@ def step_models():
     if not winenv.ensure_ollama(wait=40):
         raise StepFailed("Ollama isn't running")
     t = config.load()["team"]
-    _pull(t["model"])
+    saved = json.loads(config.SETTINGS.read_text(encoding="utf-8")) if config.SETTINGS.exists() else {}
+    if not (saved.get("team") or {}).get("model"):
+        # No choice saved yet: if this PC already has its own (maybe bigger) model that fits, use it instead of
+        # downloading another one. Embedding models can't chat. The AI models page lets you change it any time.
+        from app import models
+        vram, ram = _hardware()
+        have = [m for m in models.installed() if "embed" not in m["name"].lower()]
+        fits = [m for m in have if m["size_gb"] <= (vram + ram) * 0.6]
+        if t["model"] not in {m["name"] for m in have} and fits:
+            best = max(fits, key=lambda m: m["size_gb"])
+            config.save_setting("team", "model", best["name"])
+            return say(f"  AI model: using the one already on this PC, {best['name']} ({best['size_gb']} GB). "
+                       f"No download needed; change it on the AI models page.")
+    _pull(config.load()["team"]["model"])
 
 
 def step_whisper():
