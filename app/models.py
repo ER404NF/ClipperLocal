@@ -13,15 +13,13 @@ SUGGESTED = [
     {"name": "qwen3.5:9b", "note": "Agent + production crew · sees screenshots · fits 8 GB GPUs", "role": "team"},
     {"name": "qwen3.5:4b", "note": "Lighter team model for 4-6 GB GPUs", "role": "team"},
     {"name": "qwen3.6:27b", "note": "Smarter team model · needs a 24 GB GPU", "role": "team"},
-    {"name": "qwen3-coder:30b", "note": "Coding crew · 19 GB, runs from GPU + system RAM (needs 32 GB RAM)", "role": "coding"},
 ]
 
 
 def recommend(vram_gb: float, ram_gb: float) -> dict:
-    """Which models fit this PC. 8 GB GPU + 32 GB RAM -> qwen3.5:9b for the crew, qwen3-coder:30b for coding."""
+    """Which model fits this PC for the Agent and the production crew."""
     team = "qwen3.6:27b" if vram_gb >= 22 else "qwen3.5:9b" if vram_gb >= 7 or (vram_gb == 0 and ram_gb >= 24) else "qwen3.5:4b"
-    coding = "qwen3-coder:30b" if ram_gb + vram_gb >= 36 else team
-    return {"model": team, "coding_model": coding}
+    return {"model": team}
 
 
 def _url():
@@ -74,8 +72,7 @@ def overview() -> dict:
     from .team import ROLES
     from .tools import ALLOWED
     cfg = config.load()
-    return {"team_model": cfg["team"]["model"], "coding_model": cfg["team"].get("coding_model") or cfg["team"]["model"],
-            "parallel": cfg["team"].get("parallel", 2), "installed": installed(),
+    return {"team_model": cfg["team"]["model"], "parallel": cfg["team"].get("parallel", 2), "installed": installed(),
             "suggested": SUGGESTED, "pulls": PULLS, "gpu": gpu(),
             "roles": [{"key": k, "name": r["name"], "team": r["team"], "job": r["job"], "refuses": r["refuses"],
                        "tools": len(ALLOWED[k])} for k, r in ROLES.items()],

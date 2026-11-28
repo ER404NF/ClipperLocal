@@ -16,3 +16,5 @@ tools/
 *.dll
 dist/
 italy-box/proxy/target/
+.serena/
+.claude/

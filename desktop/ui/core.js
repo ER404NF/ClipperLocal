@@ -1,6 +1,6 @@
 // Shared helpers for every page.
 export const TAURI = window.__TAURI__ && window.__TAURI__.core;
-// Served by an engine (the real one on 8765, or a coding-crew preview on 8798): talk to that same engine.
+// Served by the engine (port 8765): talk to that same engine.
 // Built-in copy inside the exe (tauri://, tauri.localhost): talk to the real engine.
 export const API = ["127.0.0.1", "localhost"].includes(location.hostname) ? "" : "http://127.0.0.1:8765";
 export const $ = (s, el = document) => el.querySelector(s);
@@ -28,7 +28,7 @@ export function closeModal() { $("#modal").classList.add("hidden"); }
 $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
 export async function guard(fn) { try { return await fn(); } catch (e) { toast("⚠ " + e.message); } }
 
-export const AV = { "Agent": "M", "Clipper A": "A", "Clipper B": "B", "Planner": "P", "Coder": "C", "Designer": "D", "Operator": "M" };
+export const AV = { "Agent": "M", "Clipper A": "A", "Clipper B": "B", "Operator": "M" };
 export const av = (who, size = 24) => { const k = AV[who] || "M"; return `<span class="av av-${k}" style="width:${size}px;height:${size}px" aria-hidden="true">${k === "M" ? "AI" : k}</span>`; };
 export const md = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
 export const ago = (t) => { if (!t) return ""; const s = Date.now() / 1000 - t; return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
@@ -50,7 +50,6 @@ export const ICON = {
   formats: `<svg ${P}><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>`,
   models: `<svg ${P}><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>`,
   brain: `<svg ${P}><circle cx="12" cy="5" r="2"/><circle cx="5" cy="17" r="2"/><circle cx="19" cy="17" r="2"/><circle cx="12" cy="12" r="2"/><path d="M12 7v3M10.5 13.2 6.5 15.8M13.5 13.2l4 2.6"/></svg>`,
-  coding: `<svg ${P}><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg>`,
   settings: `<svg ${P}><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>`,
   send: `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>`,
   file: `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M10 8.5v7l5.5-3.5z"/></svg>`,

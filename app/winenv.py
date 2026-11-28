@@ -1,8 +1,8 @@
 """Makes the engine behave on Windows. Imported first (by config.py), so it runs before anything else.
 
 - UTF-8 everywhere (Turkish/Italian text, emoji in captions) instead of the old Windows code page
-- the tools the installer put in tools/ (ffmpeg, adb, git, ollama) are found without touching the system PATH
-- ffmpeg/git/adb don't flash a black console window every time they run
+- the tools the installer put in tools/ (ffmpeg, adb, ollama) are found without touching the system PATH
+- ffmpeg/adb don't flash a black console window every time they run
 - Ollama gets started if it isn't running yet"""
 import os
 import shutil
@@ -25,7 +25,7 @@ for stream in (sys.stdout, sys.stderr):
         pass
 
 # --- bundled tools on PATH ----------------------------------------------------------
-_TOOL_DIRS = [TOOLS / "ffmpeg" / "bin", TOOLS / "platform-tools", TOOLS / "git" / "cmd", TOOLS / "ollama", TOOLS]
+_TOOL_DIRS = [TOOLS / "ffmpeg" / "bin", TOOLS / "platform-tools", TOOLS / "ollama", TOOLS]
 if WINDOWS:
     _TOOL_DIRS.append(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama")
 _extra = [str(d) for d in _TOOL_DIRS if d.is_dir()]

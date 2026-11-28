@@ -18,8 +18,8 @@ SCHEMAS = {
     "pipeline": ("What is in Finding, Clipping, Editing and Publishing right now.", S()),
     "list_clips": ("List clips. status: ready (needs review), approved, posted, rejected, all.",
                    S(status={"type": "string", "enum": ["ready", "approved", "posted", "rejected", "all"]}, limit=INT)),
-    "handoff": ("Pass a request that isn't your job to the right crew (production or coding) or the agent.",
-                {**S(to={"type": "string", "enum": ["agent", "production", "coding"]}, request=STR), "required": ["to", "request"]}),
+    "handoff": ("Pass a request that isn't your job to the production crew or the agent.",
+                {**S(to={"type": "string", "enum": ["agent", "production"]}, request=STR), "required": ["to", "request"]}),
     "brain_search": ("Search the shared brain (team memory).", {**S(query=STR), "required": ["query"]}),
     "brain_read": ("Read one brain note by its title.", {**S(title=STR), "required": ["title"]}),
     "brain_write": ("Create or replace a brain note in your team's area. Use [[Other note]] to link notes.",
@@ -67,17 +67,6 @@ SCHEMAS = {
     "say_to_teammate": ("Tell your crew teammate something in the crew room.", {**S(text=STR), "required": ["text"]}),
     "set_mode": ("Clip length mode (monetization=true -> 61-90s) and default layout.", S(monetization=BOOL, layout=STR)),
     "autopilot_status": ("Tomorrow's plan, today's posts, autopilot on/off, Italy box status.", S()),
-    # --- coding
-    "start_change": ("Start a change to the app: the Planner plans, the Designer makes concepts if it's visual, the Coder builds on a safe copy.",
-                     {**S(request=STR), "required": ["request"]}),
-    "list_changes": ("Recent app changes and their status.", S()),
-    "app_overview": ("FACTS about the app: every agent with its job and exact tools, every Python module with its functions "
-                     "(name:line), every screen file. Use this first for 'can the app/crew do X?' questions.", S()),
-    "search_code": ("Search the app's code (like grep). Returns file:line: text for each match. pattern = words or regex; "
-                    "folder optional, e.g. 'app/' or 'desktop/ui/'.", {**S(pattern=STR, folder=STR), "required": ["pattern"]}),
-    "list_files": ("List the app's code files.", S(folder=STR)),
-    "read_file": ("Read a code file with line numbers (300 lines at a time; use start/end for other parts).",
-                  {**S(path=STR, start=INT, end=INT), "required": ["path"]}),
 }
 
 COMMON = ["status", "pipeline", "list_clips", "handoff", "brain_search", "brain_read", "brain_write", "brain_learn"]
@@ -88,12 +77,8 @@ ALLOWED = {
     "agent": COMMON + ["autopilot_status", "set_mode", "send_to_phone_qr", "web_search"],
     "clipper_a": COMMON + PRODUCTION,
     "clipper_b": COMMON + PRODUCTION,
-    "planner": COMMON + ["start_change", "list_changes", "app_overview", "search_code", "list_files", "read_file"],
-    "coder": COMMON + ["start_change", "list_changes", "app_overview", "search_code", "list_files", "read_file"],
-    "designer": COMMON + ["start_change", "list_changes", "app_overview", "search_code", "list_files", "read_file"],
 }
 OWNER_TEAM = {t: "production" for t in PRODUCTION}
-OWNER_TEAM.update({t: "coding" for t in ("start_change", "list_changes", "app_overview", "search_code", "list_files", "read_file")})
 
 
 def schemas_for(role: str) -> list[dict]:
@@ -315,25 +300,6 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
         if name == "autopilot_status":
             from . import autopilot
             return autopilot.summary(), {}
-        if name == "start_change":
-            from . import codecrew
-            cid = codecrew.create(args["request"])
-            _in_background(codecrew.plan_and_design, cid)
-            return {"ok": True, "change_id": cid}, {}
-        if name == "list_changes":
-            return {"changes": db.rows("SELECT id, request, status, created_at FROM changes ORDER BY id DESC LIMIT 10")}, {}
-        if name == "list_files":
-            from . import codecrew
-            return {"files": codecrew.list_files(args.get("folder", ""))}, {}
-        if name == "read_file":
-            from . import codecrew
-            return codecrew.read_lines(args["path"], args.get("start", 1), args.get("end", 0)), {}
-        if name == "search_code":
-            from . import codecrew
-            return codecrew.search_code(args["pattern"], args.get("folder", "")), {}
-        if name == "app_overview":
-            from . import codecrew
-            return codecrew.overview(), {}
     except PermissionError as e:
         return {"error": str(e)}, {}
     except Exception as e:

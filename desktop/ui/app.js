@@ -9,14 +9,14 @@ const PAGES = {
   agent: W.agent, crew: W.crew, review: W.review, pipeline: W.pipeline, clips: W.clips,
   browser: L.browser, phone: L.phone, autopilot: L.autopilot, report: L.report,
   trends: G.trends, money: G.money,
-  channels: S.channels, formats: S.formats, models: S.models, brain: S.brain, coding: S.coding, settings: S.settings,
+  channels: S.channels, formats: S.formats, models: S.models, brain: S.brain, settings: S.settings,
 };
 const NAV = [
   ["Work", [["agent", "Agent", ICON.agent], ["crew", "Production crew", ICON.crew], ["pipeline", "Pipeline", ICON.pipeline], ["clips", "Clips", ICON.clips],
     ["browser", "Browser", ICON.browser], ["phone", "Phone", ICON.phone], ["autopilot", "Autopilot", ICON.autopilot]]],
   ["Grow", [["report", "Daily report", ICON.report], ["trends", "Trends", ICON.trends], ["money", "Monetization", ICON.money]]],
   ["Setup", [["channels", "Channels", ICON.channels], ["formats", "Formats", ICON.formats], ["models", "AI models", ICON.models],
-    ["brain", "Brain", ICON.brain], ["coding", "Coding crew", ICON.coding], ["settings", "Settings", ICON.settings]]],
+    ["brain", "Brain", ICON.brain], ["settings", "Settings", ICON.settings]]],
 ];
 
 function renderNav(current) {
@@ -67,12 +67,6 @@ async function boot() {
     await new Promise((r) => setTimeout(r, 700));
   }
   $("#boot").classList.add("hidden");
-  if (state.status.preview) {
-    const b = document.createElement("div");
-    b.textContent = "PREVIEW of a coding crew change · nothing here is saved";
-    b.style.cssText = "position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:99;background:var(--accent);color:#000;font:600 12px Inter,sans-serif;padding:4px 12px;border-radius:0 0 8px 8px";
-    document.body.appendChild(b);
-  }
   window.addEventListener("hashchange", route);
   route();
   setInterval(async () => {

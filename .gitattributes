@@ -1,0 +1,7 @@
+# Keep line endings stable so shell scripts and the NSIS installer scripts build the same everywhere.
+* text=auto eol=lf
+*.exe binary
+*.dll binary
+*.ico binary
+*.png binary
+*.icns binary

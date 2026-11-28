@@ -9,7 +9,7 @@ twitch:
   game_name: "Grand Theft Auto VI"
 
 # --- Local AI team -----------------------------------------------------------
-# ONE local model runs the whole crew (Agent, Clipper A/B, Planner/Coder/Designer).
+# ONE local model runs the whole crew (Agent, Clipper A/B).
 # You can also change it in the app: Setup -> Models.
 #   qwen3.5:9b  -> default, fits 8-12 GB GPUs
 #   bigger model -> smarter tool use + browser control, needs more VRAM

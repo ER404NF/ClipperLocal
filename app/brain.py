@@ -3,7 +3,6 @@
 Everyone can READ every note (hive mind). Each team only WRITES its own notes:
   shared     -> Agent (manager)
   production -> Clipper A / Clipper B
-  coding     -> Planner / Coder / Designer
   learning   -> anyone (lessons learned, tagged with who learned it)
 Links between notes are Obsidian-style [[wikilinks]]."""
 import re
@@ -13,7 +12,7 @@ from pathlib import Path
 
 from . import config
 
-TEAMS = ("shared", "production", "coding", "learning")
+TEAMS = ("shared", "production", "learning")
 _lock = threading.Lock()
 LINK = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 
@@ -152,8 +151,8 @@ def seed():
     cfg = config.load()
     streamers = cfg.get("streamers") or []
     w = lambda *a, **k: write(*a, **k)
-    w("Team rules", "How this team works.\n\n- One model, six agents. Each agent only does its own job.\n"
-      "- Production: [[Formats]], [[Hooks that worked]], campaign notes.\n- Coding: [[App code map]], [[Past changes]].\n"
+    w("Team rules", "How this team works.\n\n- One model, three agents. Each agent only does its own job.\n"
+      "- Production: [[Formats]], [[Hooks that worked]], campaign notes.\n"
       "- Accounts and money are in the owner's name. See [[Accounts]].\n- Never post if the Italy box is offline.",
       "shared", "Agent", "manager", "rules", True)
     w("Accounts", "All accounts are owned by the owner in Italy; the manager (his brother) runs them.\n"
@@ -167,7 +166,3 @@ def seed():
       "All exports 1080x1920. Keep text out of each app's button areas. See [[Hooks that worked]].",
       "production", "Clipper A", "production", "format")
     w("Hooks that worked", "Lessons from posted clips (the crew adds to this).", "learning", "Clipper B", "production", "learning")
-    w("App code map", "- app/: Python engine (pipeline, crews, brain, browser, phone, autopilot)\n"
-      "- desktop/ui/: the app's screens (HTML/CSS/JS)\n- desktop/src-tauri/: Rust shell (not changed by the crew)\n"
-      "See [[Past changes]].", "coding", "Planner", "coding", "code")
-    w("Past changes", "Changes the coding crew applied (newest last).", "coding", "Coder", "coding", "log")

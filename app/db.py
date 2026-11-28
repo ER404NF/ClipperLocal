@@ -71,12 +71,6 @@ CREATE TABLE IF NOT EXISTS stats (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   channel TEXT, metric TEXT, value REAL, goal REAL, created_at REAL
 );
-CREATE TABLE IF NOT EXISTS changes (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  request TEXT, status TEXT DEFAULT 'planning', branch TEXT DEFAULT '', plan TEXT DEFAULT '{}',
-  concepts TEXT DEFAULT '[]', chosen TEXT DEFAULT '', checks TEXT DEFAULT '[]', files TEXT DEFAULT '[]',
-  commit_sha TEXT DEFAULT '', created_at REAL
-);
 """
 )
 

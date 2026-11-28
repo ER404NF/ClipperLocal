@@ -106,9 +106,6 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: h
 .composer .box { border: 1px solid var(--line4); background: var(--surf); border-radius: 12px; padding: 10px 10px 10px 14px; display: flex; gap: 10px; align-items: flex-end; }
 .composer textarea { flex: 1; background: transparent; border: 0; outline: none; min-height: 24px; max-height: 160px; padding: 4px 0; }
 .sendbtn { width: 34px; height: 34px; border-radius: 8px; border: 0; background: var(--accent); color: var(--ink); display: flex; align-items: center; justify-content: center; }
-.concepts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-.concept { border: 1px solid var(--line2); border-radius: 10px; background: var(--surf); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
-.concept iframe { width: 100%; height: 180px; border: 1px solid var(--line); border-radius: 6px; background: var(--ink); pointer-events: none; }
 
 /* pipeline + clips */
 .board { display: grid; grid-template-columns: repeat(4, minmax(240px, 1fr)); gap: 14px; min-width: 1000px; }

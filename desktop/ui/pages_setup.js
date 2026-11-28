@@ -1,6 +1,6 @@
-// Setup pages: Channels, Formats, AI models, Brain, Coding crew, Settings.
+// Setup pages: Channels, Formats, AI models, Brain, Settings.
 import { $, $$, API, TAURI, ago, api, av, esc, guard, header, invoke, num, post, reveal, setAccent, state, toast } from "./core.js";
-import { chatRoom, restartEngine, reviewChange } from "./components.js";
+import { chatRoom, restartEngine } from "./components.js";
 
 const API_FIELDS = {
   youtube: [["client_secrets", "Client secrets JSON path", "secrets/youtube_client.json"], ["privacy", "Privacy", "public"]],
@@ -103,7 +103,7 @@ export const formats = {
 // ------------------------------------------------------------------ AI models
 export const models = {
   render(el) {
-    el.innerHTML = header("AI models", "Two local models: one for the Agent + production crew, one for the coding crew. Each agent has its own job, rules and brain access.", `<span class="small" data-ol></span>`) +
+    el.innerHTML = header("AI models", "One local model runs the Agent and the production crew. Each agent has its own job, rules and brain access.", `<span class="small" data-ol></span>`) +
       `<div class="page"><div class="pagepad" data-body></div></div>`;
     this.refresh(el, true);
   },
@@ -115,7 +115,6 @@ export const models = {
     const g = m.gpu || {};
     $("[data-body]", el).innerHTML = `<section class="card pad row" style="gap:24px">
         <label class="f" style="flex:1 1 220px">Agent + production crew<select data-team>${[...new Set([m.team_model, ...m.suggested.filter((s) => s.role === "team").map((s) => s.name), ...m.installed.map((x) => x.name)])].map((n) => `<option ${n === m.team_model ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
-        <label class="f" style="flex:1 1 220px">Coding crew<select data-coding>${[...new Set([m.coding_model, ...m.suggested.map((s) => s.name), ...m.installed.map((x) => x.name)])].map((n) => `<option ${n === m.coding_model ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
         <div class="col" style="flex:2 1 340px;gap:8px"><div class="row small"><b>GPU memory</b><span class="mut" style="margin-left:auto">${g.name ? `${esc(g.name)} · ${g.used_gb} of ${g.total_gb} GB used` : "no NVIDIA GPU found (runs on CPU or Mac GPU)"}</span></div>
           ${g.total_gb ? `<div class="bar" style="height:10px"><span style="width:${(100 * g.used_gb) / g.total_gb}%"></span></div>` : ""}</div>
         <label class="f">Agents working at once<input type="number" min="1" max="4" data-par value="${m.parallel}" style="width:90px"></label></section>
@@ -132,7 +131,6 @@ export const models = {
     el.addEventListener("change", async (e) => {
       const t = e.target;
       if (t.matches("[data-team]")) { await guard(() => post("/api/settings", { section: "team", key: "model", value: t.value })); toast("Crew model set. Download it if it isn't installed."); }
-      if (t.matches("[data-coding]")) { await guard(() => post("/api/settings", { section: "team", key: "coding_model", value: t.value })); toast("Coding model set. Download it if it isn't installed."); }
       if (t.matches("[data-par]")) { await guard(() => post("/api/settings", { section: "team", key: "parallel", value: +t.value })); toast("Saved. Ollama must allow this many at once (setup sets it)."); }
       if (t.matches("[data-vision]")) await guard(() => post("/api/settings", { section: "browser", key: "use_vision", value: t.checked }));
     });
@@ -144,7 +142,7 @@ export const models = {
 };
 
 // ------------------------------------------------------------------ Brain
-const TEAMC = { shared: "var(--paper)", production: "var(--accent)", coding: "var(--ok)", learning: "var(--warn)" };
+const TEAMC = { shared: "var(--paper)", production: "var(--accent)", learning: "var(--warn)" };
 function layout(g, w, h) {
   const N = g.nodes.length, pos = {};
   g.nodes.forEach((n, i) => { const a = (i / Math.max(1, N)) * Math.PI * 2; pos[n.id] = { x: w / 2 + Math.cos(a) * w * 0.3, y: h / 2 + Math.sin(a) * h * 0.3, vx: 0, vy: 0 }; });
@@ -160,7 +158,7 @@ export const brain = {
   sel: null, team: "",
   render(el) {
     el.innerHTML = header("Brain", "Shared memory for the whole team · everyone reads, each team writes its own · Obsidian-compatible",
-      `<div class="seg" role="tablist" data-teams>${[["", "All"], ["shared", "Shared"], ["production", "Production"], ["coding", "Coding"], ["learning", "Learnings"]].map(([v, l]) => `<button role="tab" aria-selected="${v === this.team}" data-t="${v}">${l}</button>`).join("")}</div>
+      `<div class="seg" role="tablist" data-teams>${[["", "All"], ["shared", "Shared"], ["production", "Production"], ["learning", "Learnings"]].map(([v, l]) => `<button role="tab" aria-selected="${v === this.team}" data-t="${v}">${l}</button>`).join("")}</div>
       <label class="sr" for="bsearch">Search notes</label><input id="bsearch" type="search" placeholder="Search notes" style="width:180px"><button class="btn" data-new>New note</button>`) +
       `<div class="page"><div class="split" style="height:100%"><section class="main" style="position:relative;padding:12px 18px"><svg class="graph" data-graph role="img" aria-label="Brain graph"></svg><div data-tip class="card pad small hidden" style="position:absolute;pointer-events:none;max-width:240px"></div>
         <div class="row small mut" style="position:absolute;left:24px;bottom:14px">${Object.entries(TEAMC).map(([t, c]) => `<span class="row"><span class="dot" style="width:9px;height:9px;background:${c}"></span>${t}</span>`).join("")}</div></section>
@@ -184,7 +182,7 @@ export const brain = {
   async open(el, slug) {
     this.sel = slug;
     const n = await api(`/api/brain/note/${encodeURIComponent(slug)}`);
-    const writer = { shared: "Agent", production: "Production crew", coding: "Coding crew", learning: "Anyone" }[n.team];
+    const writer = { shared: "Agent", production: "Production crew", learning: "Anyone" }[n.team];
     $("[data-note]", el).innerHTML = `<div class="row"><b style="font-size:15px" class="grow">${esc(n.title)}</b><span class="pill" style="color:${TEAMC[n.team]}">${esc(n.team)}</span></div>
       <textarea data-body rows="14" class="notebody" style="width:100%">${esc(n.body)}</textarea>
       <div class="col small sub" style="gap:4px"><div class="row"><span>Written by</span><span style="margin-left:auto;color:var(--paper)">${esc(n.by || "—")} · ${esc(n.updated)}</span></div>
@@ -204,7 +202,7 @@ export const brain = {
       if (t.dataset.forget && confirm("Forget this note? The agents won't know it anymore.")) { await guard(() => api(`/api/brain/note/${t.dataset.forget}`, { method: "DELETE" })); this.sel = null; $("[data-note]", el).innerHTML = ""; this.refresh(el, true); }
       if (t.dataset.new != null) {
         const title = prompt("Note title"); if (!title) return;
-        const team = prompt("Team: shared, production, coding or learning", "shared"); if (!team) return;
+        const team = prompt("Team: shared, production or learning", "shared"); if (!team) return;
         await guard(() => post("/api/brain/note", { title, team, body: "" })); this.refresh(el, true);
       }
     });
@@ -217,30 +215,6 @@ export const brain = {
       tip.style.left = e.clientX - r.left + 14 + "px"; tip.style.top = e.clientY - r.top + 10 + "px"; tip.classList.remove("hidden");
     });
     el.addEventListener("input", (e) => { if (e.target.id === "bsearch") this.refresh(el, true); });
-  },
-};
-
-// ------------------------------------------------------------------ Coding crew
-export const coding = {
-  render(el) {
-    el.innerHTML = header("Coding crew", "Ask how the app works (they read the real code) or describe a change · Planner, Coder, Designer",
-      `<span class="row">${av("Planner", 26)}${av("Coder", 26)}${av("Designer", 26)}</span>`) +
-      `<div class="page"><div class="split" style="height:100%"><section class="main" data-room style="height:100%"></section>
-       <aside class="sidepanel" aria-label="Changes"><b>Changes</b><div data-changes class="col"></div>
-         <div class="card pad col small mut"><b style="color:var(--paper);font-size:13px">Safe by default</b><div>Works on a separate copy of the app</div><div>Nothing changes until you press Apply</div><div>Every change can be undone in one click</div><div>Only touches the engine and screens, never the app shell</div></div></aside></div></div>`;
-    chatRoom($("[data-room]", el), "coding", { placeholder: "Ask how the app works, or describe a change · @Planner @Coder @Designer",
-      suggestions: ["Add a calendar page with every scheduled post this week", "Make the clip cards show which account they went to", "Add a dark/light toggle"] });
-    this.refresh(el);
-  },
-  async refresh(el) {
-    const list = await api("/api/changes");
-    const cls = { applied: "ok", review: "acc", failed: "bad", undone: "", discarded: "", building: "warn", concepts: "warn", waiting_ok: "warn" };
-    $("[data-changes]", el).innerHTML = list.map((c) => `<div class="card pad col" style="gap:6px"><div class="row"><b class="small grow">#${c.id} ${esc(c.request.replace(/^\[app\] Handoff from [^:]+: /, "").slice(0, 70))}</b><span class="pill ${cls[c.status] || ""}">${esc(c.status.replace("_", " "))}</span></div>
-      ${(c.plan.steps || []).length ? `<div class="small sub">${c.plan.steps.length} steps · ${(c.plan.files || []).join(", ")}</div>` : ""}
-      <div class="row">${["review", "applied"].includes(c.status) ? `<button class="btn sm" data-rev="${c.id}">${c.status === "review" ? "Review" : "Details / Undo"}</button>` : ""}</div></div>`).join("") || `<span class="small sub">No changes yet.</span>`;
-  },
-  bind(el) {
-    el.addEventListener("click", (e) => { const t = e.target.closest("[data-rev]"); if (t) reviewChange(+t.dataset.rev); });
   },
 };
 

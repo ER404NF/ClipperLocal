@@ -2,7 +2,7 @@
 
 Every step is safe to run again: finished steps are skipped, half-finished downloads resume.
 Downloads go straight from the official sources (no winget, no Microsoft Store, no admin needed):
-  ffmpeg (BtbN/gyan), adb (Google), Git (git-for-windows MinGit), Ollama (GitHub release), the AI models (Ollama).
+  ffmpeg (BtbN/gyan), adb (Google), Ollama (GitHub release), the AI model (Ollama).
 Run:  .venv\\Scripts\\python.exe installer\\steps.py            (everything)
       .venv\\Scripts\\python.exe installer\\steps.py models     (one step)
       .venv\\Scripts\\python.exe installer\\steps.py admin      (firewall + Tailscale, needs admin)"""
@@ -174,25 +174,6 @@ def step_adb():
     say("  adb: ready")
 
 
-def step_git():
-    local = TOOLS / "git" / "cmd" / "git.exe"
-    if _have("git", local):
-        return say("  Git (coding crew safe copies): already installed")
-    if not WINDOWS:
-        raise StepFailed("Install git with your package manager")
-    say("  Git: downloading MinGit (coding crew safe copies)")
-    try:
-        url = github_asset("git-for-windows/git", lambda n: n.startswith("MinGit-") and n.endswith("-64-bit.zip")
-                           and "busybox" not in n, "MinGit")
-    except Exception:
-        url = "https://github.com/git-for-windows/git/releases/download/v2.51.0.windows.1/MinGit-2.51.0-64-bit.zip"
-    z = DL / "mingit.zip"
-    download(url, z, "Git")
-    unzip_into(z, TOOLS / "git", strip_top=False)
-    z.unlink(missing_ok=True)
-    say("  Git: ready")
-
-
 def _ollama_found() -> str | None:
     from app import winenv
     return winenv.ollama_exe()
@@ -268,23 +249,10 @@ def step_config():
     rec = models.recommend(vram, ram)
     say(f"  This PC: {str(vram) + ' GB GPU memory' if vram else 'no NVIDIA GPU found'}, {ram:.0f} GB RAM")
     saved = json.loads(config.SETTINGS.read_text(encoding="utf-8")) if config.SETTINGS.exists() else {}
-    for key in ("model", "coding_model"):
-        if not (saved.get("team") or {}).get(key):  # never override a model the user picked in the app
-            config.save_setting("team", key, rec[key])
+    if not (saved.get("team") or {}).get("model"):  # never override a model the user picked in the app
+        config.save_setting("team", "model", rec["model"])
     cfg = config.load()
-    say(f"  AI models: {cfg['team']['model']} (Agent + production crew), {cfg['team']['coding_model']} (coding crew)")
-
-
-def step_repo():
-    from app import codecrew
-    if not codecrew.git_ok():
-        raise StepFailed("Git is missing")
-    first = not (ROOT / ".git").exists()
-    codecrew.ensure_repo()
-    if not first:
-        if codecrew.save_local("ClipperLocal updated by the installer"):
-            say("  App code: saved this update as a version (coding crew can undo past it)")
-    say("  App code: ready for the coding crew")
+    say(f"  AI model: {cfg['team']['model']} (Agent + production crew)")
 
 
 def _pull(name: str):
@@ -325,8 +293,7 @@ def step_models():
     if not winenv.ensure_ollama(wait=40):
         raise StepFailed("Ollama isn't running")
     t = config.load()["team"]
-    for name in dict.fromkeys([t["model"], t.get("coding_model") or t["model"]]):
-        _pull(name)
+    _pull(t["model"])
 
 
 def step_whisper():
@@ -370,7 +337,7 @@ def step_admin():
 def step_check():
     from app import winenv  # noqa: F401  (puts tools/ on PATH)
     problems = []
-    for cmd in ("ffmpeg", "git"):
+    for cmd in ("ffmpeg",):
         if not shutil.which(cmd):
             problems.append(cmd)
     if not (ROOT / ("ClipperLocal.exe" if WINDOWS else "clipperlocal-app")).exists() and WINDOWS:
@@ -380,8 +347,8 @@ def step_check():
     say("  Everything is in place.")
 
 
-STEPS = [("App window (WebView2)", step_webview2), ("Video tools", step_ffmpeg), ("Phone tools", step_adb), ("Git", step_git), ("AI engine", step_ollama),
-         ("Settings", step_config), ("App code", step_repo), ("AI models", step_models), ("Captions", step_whisper),
+STEPS = [("App window (WebView2)", step_webview2), ("Video tools", step_ffmpeg), ("Phone tools", step_adb), ("AI engine", step_ollama),
+         ("Settings", step_config), ("AI model", step_models), ("Captions", step_whisper),
          ("Final check", step_check)]
 
 

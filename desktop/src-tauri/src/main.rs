@@ -426,7 +426,7 @@ fn main() {
         ])
         .setup(|app| {
             poll_engine(app.handle().clone());
-            // Show the screens from the engine (read from disk), so changes the coding crew applies
+            // Show the screens from the engine (read from disk), so screen updates
             // appear without rebuilding the app. Until the engine answers, the built-in copy shows a loading state.
             let h = app.handle().clone();
             std::thread::spawn(move || {

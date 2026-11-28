@@ -12,16 +12,16 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (autopilot, brain, browser_ctl, channels, codecrew, config, crew, db, discover, llm, models, money,
+from . import (autopilot, brain, browser_ctl, channels, config, crew, db, discover, llm, models, money,
                network, phone, pipeline, team, tools)
 
 app = FastAPI(title="ClipperLocal engine")
 TRUSTED_ORIGINS = {"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
-                   f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}", "http://127.0.0.1:8798", "null"}
+                   f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}", "null"}
 app.add_middleware(CORSMiddleware, allow_origins=sorted(TRUSTED_ORIGINS - {"null"}), allow_methods=["*"], allow_headers=["*"])
 
 
@@ -51,8 +51,6 @@ def status():
     tw = cfg.get("twitch") or {}
     return {"config_file": "config.yaml" if (config.ROOT / "config.yaml").exists() else "config.example.yaml",
             "ffmpeg": bool(shutil.which("ffmpeg")), "ollama": llm.available(cfg), "model": cfg["team"]["model"],
-            "coding_model": cfg["team"].get("coding_model") or cfg["team"]["model"],
-            "preview": os.environ.get("CLIPPERLOCAL_PREVIEW") == "1", "git": codecrew.git_ok(),
             "twitch": bool(tw.get("client_id") and tw.get("client_secret")),
             "monetization_mode": bool((cfg.get("clipping") or {}).get("monetization_mode")),
             "layout": (cfg.get("render") or {}).get("layout", "blur"), "queue": pipeline.queue_size(),
@@ -69,7 +67,7 @@ def board():
 
 
 SETTABLE = {("clipping", "monetization_mode"), ("clipping", "clips_per_source"), ("render", "layout"), ("render", "watermark"),
-            ("render", "captions"), ("team", "model"), ("team", "coding_model"), ("team", "parallel"), ("network", "italy_box_proxy"),
+            ("render", "captions"), ("team", "model"), ("team", "parallel"), ("network", "italy_box_proxy"),
             ("network", "expect_country"), ("phone", "serial"), ("phone", "edits_package"), ("research", "provider"),
             ("research", "brave_key"), ("browser", "use_vision"), ("browser", "mode"), ("ui", "accent"),
             ("autopilot", "enabled"), ("autopilot", "timezone"), ("autopilot", "window_start"), ("autopilot", "window_end"),
@@ -630,70 +628,9 @@ def formats():
             "filler": [p.name for p in config.FILLER_DIR.glob("*") if p.is_file()], "filler_dir": str(config.FILLER_DIR)}
 
 
-# ------------------------------------------------------------------ coding crew
-@app.get("/api/changes")
-def list_changes():
-    return [codecrew.get(r["id"]) for r in db.rows("SELECT id FROM changes ORDER BY id DESC LIMIT 30")]
-
-
-@app.get("/api/changes/{cid}")
-def get_change(cid: int):
-    c = codecrew.get(cid)
-    if not c:
-        raise HTTPException(404)
-    return c
-
-
-@app.get("/api/changes/{cid}/concept/{i}", response_class=HTMLResponse)
-def concept(cid: int, i: int, accent: str = "#2F7BFF"):
-    body = codecrew.concept_html(cid, i)
-    return f"""<!doctype html><meta charset=utf-8><style>:root{{--accent:{accent}}}body{{margin:0;background:#0A0A0A;color:#F2EEE3;
-font:14px/1.45 Inter,system-ui,sans-serif}}</style>{body}"""
-
-
-class Choose(BaseModel):
-    concept: int | None = None
-
-
-@app.post("/api/changes/{cid}/build")
-def change_build(cid: int, c: Choose):
-    db.add_chat("user", f"Build change #{cid}" + (f" with concept {c.concept + 1}" if c.concept is not None else ""), room="coding")
-    threading.Thread(target=codecrew.build, args=(cid, c.concept), daemon=True).start()
-    return {"ok": True}
-
-
-@app.post("/api/changes/{cid}/apply")
-def change_apply(cid: int):
-    return codecrew.apply(cid)
-
-
-@app.post("/api/changes/{cid}/undo")
-def change_undo(cid: int):
-    return codecrew.undo(cid)
-
-
-@app.post("/api/changes/{cid}/discard")
-def change_discard(cid: int):
-    return codecrew.discard(cid)
-
-
-@app.post("/api/changes/{cid}/preview")
-def change_preview(cid: int):
-    return codecrew.preview_start(cid)
-
-
-@app.delete("/api/changes/preview")
-def change_preview_stop():
-    codecrew.preview_stop()
-    return {"ok": True}
-
-
 @app.post("/api/restart")
 def restart():
     """Restart the engine (used when the app runs without the desktop shell). The new engine waits for the port."""
-    if os.environ.get("CLIPPERLOCAL_PREVIEW") == "1":
-        return {"error": "preview engines don't restart"}
-    codecrew.preview_stop()
     args = [a for a in sys.argv[1:] if a != "--no-browser"] + ["--no-browser"]
     subprocess.Popen([sys.executable, "-m", "app.server", *args], cwd=config.ROOT, env={**os.environ, "CLIPPERLOCAL_WAIT_PORT": "1"})
     threading.Timer(0.6, lambda: os._exit(0)).start()
@@ -702,14 +639,8 @@ def restart():
 
 @app.post("/api/shutdown")
 def shutdown():
-    codecrew.preview_stop()
     threading.Timer(0.3, lambda: os._exit(0)).start()
     return {"ok": True}
-
-
-@app.get("/api/changes/{cid}/diff", response_class=Response)
-def change_diff(cid: int):
-    return Response(codecrew.diff(cid), media_type="text/plain")
 
 
 # UI last, so it doesn't shadow the API
@@ -731,12 +662,10 @@ def main():
     if os.environ.pop("CLIPPERLOCAL_WAIT_PORT", None):
         _wait_for_port(config.PORT)
     cfg = config.load()
-    if os.environ.get("CLIPPERLOCAL_PREVIEW") != "1":
-        from . import winenv
-        threading.Thread(target=winenv.ensure_ollama, kwargs={"url": cfg["llm"].get("ollama_url", "http://127.0.0.1:11434"),
-                                                             "parallel": int(cfg["team"].get("parallel") or 2)},
-                         daemon=True).start()
-        threading.Thread(target=codecrew.ensure_repo, daemon=True).start()
+    from . import winenv
+    threading.Thread(target=winenv.ensure_ollama, kwargs={"url": cfg["llm"].get("ollama_url", "http://127.0.0.1:11434"),
+                                                         "parallel": int(cfg["team"].get("parallel") or 2)},
+                     daemon=True).start()
     if "--no-workers" not in sys.argv:
         pipeline.start()
         phone.start()

@@ -1,6 +1,6 @@
 ; ClipperLocal-Setup.exe : one installer for Windows. Built by installer/build_installer.sh (makensis).
 ; Installs for the current user (no admin), sets up Python with uv, then installer\steps.py downloads
-; ffmpeg, adb, Git, Ollama and the AI models. Running it again repairs/updates and resumes downloads.
+; ffmpeg, adb, Ollama and the AI model. Running it again repairs/updates and resumes downloads.
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -31,7 +31,7 @@ VIAddVersionKey "LegalCopyright" "ClipperLocal"
 !define MUI_UNICON "${STAGE}\installer\icon.ico"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Install ClipperLocal"
-!define MUI_WELCOMEPAGE_TEXT "This sets up everything ClipperLocal needs: Python, video tools, phone tools, Git, the Ollama AI engine and the AI models.$\r$\n$\r$\nThe AI models are big (about 25 GB), so the first install can take 30-90 minutes depending on the internet. Keep the PC plugged in and this window open.$\r$\n$\r$\nIf anything stops, just run this installer again: it continues where it stopped."
+!define MUI_WELCOMEPAGE_TEXT "This sets up everything ClipperLocal needs: Python, video tools, phone tools, the Ollama AI engine and the AI model.$\r$\n$\r$\nThe AI model is big (roughly 6 to 20 GB depending on your PC), so the first install can take 30-90 minutes depending on the internet. Keep the PC plugged in and this window open.$\r$\n$\r$\nIf anything stops, just run this installer again: it continues where it stopped."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\ClipperLocal.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Open ClipperLocal now"
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\README.md"
@@ -133,7 +133,7 @@ Section "ClipperLocal" SecMain
   DetailPrint "===== Firewall + Tailscale (Windows asks for permission) ====="
   ExecShellWait "runas" "$INSTDIR\.venv\Scripts\python.exe" '"$INSTDIR\installer\steps.py" admin' SW_HIDE
 
-  !insertmacro Step "Tools and AI models (4/4, the long part)" '"$INSTDIR\.venv\Scripts\python.exe" "$INSTDIR\installer\steps.py"'
+  !insertmacro Step "Tools and AI model (4/4, the long part)" '"$INSTDIR\.venv\Scripts\python.exe" "$INSTDIR\installer\steps.py"'
 
   DetailPrint ""
   DetailPrint "ClipperLocal is installed. Open it from the Desktop icon."
