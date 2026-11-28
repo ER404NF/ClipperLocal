@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (autopilot, brain, browser_ctl, channels, config, crew, db, discover, llm, models, money,
+from . import (autopilot, brain, browser_ctl, channels, config, crew, db, discover, health, llm, models, money,
                network, phone, pipeline, team, tools)
 
 app = FastAPI(title="ClipperLocal engine")
@@ -41,7 +41,7 @@ def _cfg():
 
 # ------------------------------------------------------------------ status
 @app.get("/api/health")
-def health():
+def health_ok():
     return {"ok": True}
 
 
@@ -55,10 +55,51 @@ def status():
             "monetization_mode": bool((cfg.get("clipping") or {}).get("monetization_mode")),
             "layout": (cfg.get("render") or {}).get("layout", "blur"), "queue": pipeline.queue_size(),
             "channels": channels.all_channels(cfg), "streamers": [s.get("name") for s in cfg.get("streamers") or []],
+            "setup": health.summary(), "version": health.current_version(),
             "assets": str(config.ASSETS), "italy_box": network.status(cached=True),
             "autopilot": {"enabled": bool(cfg["autopilot"].get("enabled")), "paused": browser_ctl.PAUSED.is_set()},
             "accent": (cfg.get("ui") or {}).get("accent", "#2F7BFF"),
             "review_count": db.one("SELECT COUNT(*) n FROM clips WHERE status IN ('ready','edited')")["n"]}
+
+
+# ------------------------------------------------------------------ setup checklist + fixes
+@app.get("/api/setup")
+def setup_checks(refresh: bool = False):
+    items = health.refresh(force_phone=True) if refresh or not health._cache["items"] else health._cache["items"]
+    return {"items": items, "summary": health.summary(), "job": health.JOB, "version": health.current_version()}
+
+
+class FixReq(BaseModel):
+    fixes: list[dict]
+
+
+@app.post("/api/setup/fix")
+def setup_fix(f: FixReq):
+    try:
+        return health.start_fix(f.fixes)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.get("/api/setup/job")
+def setup_job():
+    return health.JOB
+
+
+class SetupInput(BaseModel):
+    values: dict
+
+
+@app.post("/api/setup/input/{what}")
+def setup_input(what: str, b: SetupInput):
+    try:
+        res = health.save_input(what, b.values)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    health.refresh()
+    return res
 
 
 @app.get("/api/board")
@@ -667,6 +708,7 @@ def main():
                                                          "parallel": int(cfg["team"].get("parallel") or 2)},
                      daemon=True).start()
     if "--no-workers" not in sys.argv:
+        health.start()
         pipeline.start()
         phone.start()
         autopilot.start()

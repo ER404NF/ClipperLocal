@@ -4,24 +4,26 @@ import * as W from "./pages_work.js";
 import * as L from "./pages_live.js";
 import * as G from "./pages_grow.js";
 import * as S from "./pages_setup.js";
+import * as C from "./pages_check.js";
 
 const PAGES = {
   agent: W.agent, crew: W.crew, review: W.review, pipeline: W.pipeline, clips: W.clips,
   browser: L.browser, phone: L.phone, autopilot: L.autopilot, report: L.report,
   trends: G.trends, money: G.money,
-  channels: S.channels, formats: S.formats, models: S.models, brain: S.brain, settings: S.settings,
+  setup: C.setup, channels: S.channels, formats: S.formats, models: S.models, brain: S.brain, settings: S.settings,
 };
 const NAV = [
   ["Work", [["agent", "Agent", ICON.agent], ["crew", "Production crew", ICON.crew], ["pipeline", "Pipeline", ICON.pipeline], ["clips", "Clips", ICON.clips],
     ["browser", "Browser", ICON.browser], ["phone", "Phone", ICON.phone], ["autopilot", "Autopilot", ICON.autopilot]]],
   ["Grow", [["report", "Daily report", ICON.report], ["trends", "Trends", ICON.trends], ["money", "Monetization", ICON.money]]],
-  ["Setup", [["channels", "Channels", ICON.channels], ["formats", "Formats", ICON.formats], ["models", "AI models", ICON.models],
+  ["Setup", [["setup", "Setup check", ICON.setup], ["channels", "Channels", ICON.channels], ["formats", "Formats", ICON.formats], ["models", "AI models", ICON.models],
     ["brain", "Brain", ICON.brain], ["settings", "Settings", ICON.settings]]],
 ];
 
 function renderNav(current) {
   const s = state.status || {};
-  const extra = { clips: `<span class="badge">${s.review_count || ""}</span>`, browser: `<span class="note">${(s.channels || []).length || ""}</span>`,
+  const su = (state.status || {}).setup || {};
+  const extra = { setup: `<span class="badge" style="${su.required_fail ? "background:var(--bad)" : su.total_fail ? "background:var(--warn)" : ""}">${su.total_fail || ""}</span>`, clips: `<span class="badge">${s.review_count || ""}</span>`, browser: `<span class="note">${(s.channels || []).length || ""}</span>`,
     autopilot: `<span class="note" style="color:${s.autopilot?.paused ? "var(--bad)" : s.autopilot?.enabled ? "var(--ok)" : ""}">${s.autopilot?.paused ? "paused" : s.autopilot?.enabled ? "on" : "off"}</span>` };
   $("#nav").innerHTML = NAV.map(([lbl, items]) => `<div class="navlbl">${lbl}</div>` + items.map(([id, name, icon]) =>
     `<a class="nav" href="#/${id}" ${id === current || (current === "review" && id === "crew") ? 'aria-current="page"' : ""}>${icon}${name}${extra[id] || ""}</a>`).join("")).join("");
@@ -30,8 +32,13 @@ function renderNav(current) {
 function renderSys() {
   const s = state.status || {};
   const nb = s.italy_box || {};
-  const line = (ok, text) => `<div><span class="dot" style="background:${ok ? "var(--ok)" : "var(--bad)"}"></span>${esc(text)}</div>`;
-  $("#sys").innerHTML = line(s.ollama, `AI · ${s.model || ""}`) + line(s.twitch, "Twitch API") + line(nb.ok, nb.ok ? `Italy box · ${nb.city || "online"}` : "Italy box offline")
+  const line = (ok, text) => `<a href="#/setup" class="sysline"><span class="dot" style="background:${ok ? "var(--ok)" : "var(--bad)"}"></span>${esc(text)}</a>`;
+  const su = s.setup || {};
+  const n = su.total_fail || 0;
+  const flag = su.pending ? "" : n
+    ? `<a href="#/setup" class="flag ${su.required_fail ? "bad" : "warn"}"><b>⚑ ${n} thing${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} setup</b><span>Click to see what's missing and fix it</span></a>`
+    : `<a href="#/setup" class="flag ok"><b>✓ Everything is set up</b></a>`;
+  $("#sys").innerHTML = flag + line(s.ollama, `AI · ${s.model || ""}`) + line(s.twitch, "Twitch API") + line(nb.ok, nb.ok ? `Italy box · ${nb.city || "online"}` : "Italy box offline")
     + line(s.ffmpeg, "ffmpeg") + `<div style="border:1px solid var(--line3);border-radius:6px;padding:3px 8px;align-self:flex-start;color:var(--paper)">${s.monetization_mode ? "Monetization · 61–90s" : "Campaign mode · 20–60s"}</div>`;
 }
 
@@ -71,6 +78,12 @@ async function boot() {
   route();
   setInterval(async () => {
     try { await loadStatus(); } catch { return; }
+    // first run: if something required is missing, open the Setup check once instead of an Agent that can't answer
+    const su = state.status.setup || {};
+    if (!state.setupShown && !su.pending) {
+      state.setupShown = true;
+      if (su.required_fail && !location.hash) location.hash = "#/setup";
+    }
     const p = state.page, el = $("#main");
     if (p && p.refresh && !document.hidden) Promise.resolve().then(() => p.refresh(el)).catch(() => {});
   }, 3500);

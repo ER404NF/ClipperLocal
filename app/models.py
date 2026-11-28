@@ -10,9 +10,9 @@ from . import config
 
 PULLS: dict[str, dict] = {}
 SUGGESTED = [
-    {"name": "qwen3.5:9b", "note": "Agent + production crew · sees screenshots · fits 8 GB GPUs", "role": "team"},
-    {"name": "qwen3.5:4b", "note": "Lighter team model for 4-6 GB GPUs", "role": "team"},
-    {"name": "qwen3.6:27b", "note": "Smarter team model · needs a 24 GB GPU", "role": "team"},
+    {"name": "qwen3.5:9b", "note": "Agent + production crew · sees screenshots · fits 8 GB GPUs", "role": "team", "size_gb": 6.6},
+    {"name": "qwen3.5:4b", "note": "Lighter team model for 4-6 GB GPUs", "role": "team", "size_gb": 3.4},
+    {"name": "qwen3.6:27b", "note": "Smarter team model · needs a 24 GB GPU", "role": "team", "size_gb": 17},
 ]
 
 
@@ -32,6 +32,18 @@ def installed() -> list[dict]:
         return [{"name": m["name"], "size_gb": round(m.get("size", 0) / 1e9, 1)} for m in r.json().get("models", [])]
     except Exception:
         return []
+
+
+def capabilities(name: str) -> list[str] | None:
+    """What Ollama says a model can do (completion, tools, vision, ...). None if unknown (older Ollama)."""
+    try:
+        r = requests.post(f"{_url()}/api/show", json={"model": name}, timeout=5)
+        if r.ok:
+            caps = r.json().get("capabilities")
+            return list(caps) if caps is not None else None
+    except Exception:
+        pass
+    return None
 
 
 def gpu() -> dict:

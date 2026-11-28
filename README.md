@@ -70,6 +70,23 @@ If you ask the Agent to clip or post, it hands the request to the production cre
 running the PC is the **manager**: they approve plans, give feedback and can stop anything at any time.
 
 ## First-time setup in the app
+Open ClipperLocal and go to **Setup check** (it opens by itself when something required is missing). A red or amber
+flag in the sidebar shows how many things still need setting up. Every item is green (ready) or red (missing) and says
+what's wrong in plain words:
+
+- **The app can fix it itself:** the AI engine, the AI model, video tools, captions model, phone tools, Tailscale and
+  WebView2. Press **Fix automatically**, read the list of what will be downloaded, and press **Yes, proceed**. You see
+  live progress. If a step fails it says why and what to do, and **Try again** continues where it stopped.
+- **You type something in:** the Twitch keys and the Italy box address (both are tested before they're saved).
+- **You have to do it:** plug in the phone and allow USB debugging, install Edits, log in to the accounts. The page
+  gives the exact steps and a **Check again** button.
+- **A bigger model:** if you already have Ollama models, pick one from the list ("Use this model") instead of
+  downloading anything.
+- **Updates:** when a newer version is released, the Setup check offers it. It downloads the installer, checks its
+  checksum and runs it; your data is kept.
+
+The same steps by hand, if you prefer:
+
 1. **Settings → Italy box**: paste the address that `ItalyBox-Setup.exe` showed on the second laptop and press *Check*.
 2. **Channels**: add each account (e.g. `tiktok:main`, `youtube:gta`). Pick a route for each one:
    *italy* (recommended), *direct*, or a custom proxy.
@@ -106,6 +123,8 @@ running the PC is the **manager**: they approve plans, give feedback and can sto
 - **Tested**: the engine, the crew hand-offs and job refusals, the brain, video rendering (all layouts + platform safe
   areas), the browser agent uploading and scheduling on mock upload pages, and every UI page.
 - **Needs a real run on a Windows PC**:
+  - the Setup check's real downloads (ffmpeg, adb, Ollama, models, Tailscale). The progress, failure and retry
+    handling is tested with stand-in downloads; the downloads themselves are the installer's original code, now shared.
   - how well the real Qwen model uses the tools (tested with a scripted stand-in)
   - the in-app tab control (WebView2)
   - the real TikTok, YouTube and Instagram/Edits screens. These sites change, so expect to tune `app/playbooks.py`.
