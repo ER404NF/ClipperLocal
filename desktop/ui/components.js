@@ -1,4 +1,5 @@
 // Chat room used by the Agent and Production crew pages.
+import { bindOpp, hydrateOpps } from "./pages_campaigns.js";
 import { $, $$, API, ICON, api, av, closeModal, esc, guard, md, modal, post, state, toast } from "./core.js";
 
 export function chatRoom(el, room, { placeholder = "Message…", suggestions = [], onCard } = {}) {
@@ -29,6 +30,7 @@ export function chatRoom(el, room, { placeholder = "Message…", suggestions = [
     let html = "";
     if (r.content) html += `<div class="m-ag ${d.error ? "err" : ""}">${av(r.author || "Agent", 28)}<div class="body"><div class="who"><b style="color:var(--paper);font-weight:600">${esc(r.author || "Agent")}</b>${d.to_teammate ? " · to teammate" : ""}</div>${md(r.content)}</div></div>`;
     if (d.shortlist) html += shortlistCard(d.shortlist, r.id);
+    if (d.opportunities) html += `<div data-opp-ids="${d.opportunities.join(",")}"></div>`;
     if (d.edited) html += `<div class="m-card"><div class="row"><b>#${d.edited} is edited</b><a class="btn sm pri" href="#/review" style="margin-left:auto;text-decoration:none">Review it</a></div></div>`;
     return html;
   };
@@ -42,6 +44,7 @@ export function chatRoom(el, room, { placeholder = "Message…", suggestions = [
       if (r.id <= last) continue;
       box.insertAdjacentHTML("beforeend", renderRow(r));
       last = r.id;
+      if ((r.data || {}).opportunities) hydrateOpps(box);
       if (r.role === "assistant" && r.content && !(r.data || {}).tool_calls) waiting = false;
     }
     if (waiting) box.insertAdjacentHTML("beforeend", `<div class="typing" data-typing>Working on it…</div>`);
@@ -59,6 +62,7 @@ export function chatRoom(el, room, { placeholder = "Message…", suggestions = [
   input.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input.value); } };
   input.oninput = () => { input.style.height = "auto"; input.style.height = Math.min(160, input.scrollHeight) + "px"; };
 
+  bindOpp(el, () => hydrateOpps(el));
   el.addEventListener("click", async (e) => {
     const t = e.target.closest("button"); if (!t) return;
     if (t.dataset.confirm) { await guard(() => post(`/api/actions/${t.dataset.confirm}/confirm`)); toast("Publishing started"); load(true); }

@@ -99,6 +99,24 @@ The same steps by hand, if you prefer:
    line. The crew only clips listed streamers.
 6. **AI models**: check that the model is installed.
 
+## Finding campaigns and getting paid
+The **Agent** has its own browser and looks for clipping campaigns by itself (once a day, or press **Find campaigns now**
+on the **Campaigns** page). It reads web search results and any pages you list in the search settings, and tells you in
+the chat: *"Today I found this campaign on this site. Here is how to apply."*
+
+- **Nothing is invented.** Every pay rate and quote shown was checked against the page text. If a number isn't on the
+  page it is dropped, and anything the pages don't say is listed as "not stated" instead of guessed.
+- **You apply, the Agent never does.** It never joins, logs in, accepts terms, buys anything or types personal or payment
+  details. It shows you the steps and the link.
+- **Tell it where you are.** Say (or press) *"I'm interested"*, *"I applied"*, *"I was accepted"*, *"I submitted clips"*, *"I got
+  paid"*. On *"I applied"* the Agent reads the campaign's rules, FAQ and payout pages and explains in the chat how to clip,
+  where to post, how to submit your clips, and how and when you get paid. It saves that as a playbook in the brain and
+  briefs the production crew, which starts clipping that streamer. Nothing is posted until you approve it.
+- **The streamer is unlocked automatically** from the moment you apply, with the campaign's credit line and allowed
+  platforms. You no longer need to edit `config.yaml`.
+- **Pages that need your login:** open the Agent's tab (*research*) in the **Browser** window and log in there yourself.
+- Paid campaigns are added to the **Monetization** page.
+
 ## A normal day
 - **Evening**: the Agent proposes tomorrow's plan on **Autopilot**: which clips, which account, what time, how.
   You can change items, drop them, or approve the whole plan.
@@ -127,6 +145,9 @@ The same steps by hand, if you prefer:
     handling is tested with stand-in downloads; the downloads themselves are the installer's original code, now shared.
   - how well the real Qwen model uses the tools (tested with a scripted stand-in)
   - the in-app tab control (WebView2)
+  - campaign scouting on the real web: the page reading and the AI's extraction were tested on sample pages with a local
+    8B model (correct, and every quote verified), but real campaign sites (e.g. Whop) may need their listing address
+    added in the search settings, and reading ten pages takes several minutes on a laptop GPU
   - the real TikTok, YouTube and Instagram/Edits screens. These sites change, so expect to tune `app/playbooks.py`.
   - Whisper captions and the Italy box
 - Expect a first week of supervision: watch the crew post a few times before trusting autopilot.

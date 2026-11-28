@@ -45,14 +45,15 @@ render:
   watermark: ""            # e.g. "@yourpage" (small text, bottom)
 
 # --- Who you're allowed to clip ---------------------------------------------
-# Put streamers whose clipping campaigns you joined (Whop Content Rewards, Vyro,
-# their Discord). "credit" gets appended to every caption, as most campaigns require.
-streamers:
-  - name: "kaicenat"
-    platform: "twitch"
-    campaign: "Example - replace with the real campaign"
-    credit: "Streamer: twitch.tv/kaicenat"
-    allowed: ["tiktok", "instagram", "youtube"]
+# Streamers whose clipping campaigns you joined. You normally don't need to edit this: when the Agent finds a
+# campaign and you tell it "I applied", that streamer is allowed automatically (with the campaign's credit line and
+# platforms). Add one here by hand only for a campaign you joined on your own, e.g.:
+#   - name: "somestreamer"
+#     platform: "twitch"
+#     campaign: "Name of the campaign"
+#     credit: "Streamer: twitch.tv/somestreamer"     # appended to every caption
+#     allowed: ["tiktok", "instagram", "youtube"]
+streamers: []
 
 # Only show/process streamers in the list above (recommended).
 only_listed_streamers: true
@@ -111,3 +112,13 @@ phone:
 research:
   provider: "ddgs"            # ddgs = free DuckDuckGo search | brave = Brave Search API
   brave_key: ""
+
+# --- Campaign scouting (the Agent's own browser) -----------------------------------
+# The Agent looks for clipping campaigns once a day and tells you in the chat. These can also be changed in the app
+# (Campaigns page).
+scout:
+  enabled: true
+  time: "10:00"              # local time of the daily search
+  focus: "GTA 6"             # what to look for
+  sites: ""                  # extra pages to check, one URL per line
+  max_pages: 10              # pages read per search

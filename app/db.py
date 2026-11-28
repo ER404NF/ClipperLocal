@@ -71,6 +71,13 @@ CREATE TABLE IF NOT EXISTS stats (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   channel TEXT, metric TEXT, value REAL, goal REAL, created_at REAL
 );
+CREATE TABLE IF NOT EXISTS opportunities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  url TEXT UNIQUE, site TEXT DEFAULT '', title TEXT DEFAULT '', streamer TEXT DEFAULT '', credit_line TEXT DEFAULT '',
+  payout_text TEXT DEFAULT '', rate_per_1k REAL, currency TEXT DEFAULT '', platforms TEXT DEFAULT '[]',
+  info TEXT DEFAULT '{}', evidence TEXT DEFAULT '[]', confidence TEXT DEFAULT 'low', playbook TEXT DEFAULT '{}',
+  status TEXT DEFAULT 'found', notes TEXT DEFAULT '', found_at REAL, updated_at REAL, studied_at REAL
+);
 """
 )
 
@@ -151,3 +158,18 @@ def log(place: str, who: str, task: str, step: str, state: str = "done") -> int:
     """Activity line shown in the Browser / Phone / Autopilot pages."""
     return q("INSERT INTO activity(place,who,task,step,state,created_at) VALUES(?,?,?,?,?,?)",
              (place, who, task, step, state, time.time())).lastrowid
+
+
+def campaign_allowlist() -> list[dict]:
+    """Streamers from campaigns the operator applied to (status applied/active/submitted). config.load() adds these to the
+    streamers list from config.yaml, so the crew may clip them."""
+    out = []
+    try:
+        for r in rows("SELECT * FROM opportunities WHERE status IN ('applied','active','submitted') AND streamer!=''"):
+            plats = json.loads(r["platforms"] or "[]") or ["tiktok", "instagram", "youtube"]
+            out.append({"name": r["streamer"], "platform": "twitch", "campaign": r["title"], "credit": r["credit_line"],
+                        "allowed": [p for p in plats if p in ("tiktok", "instagram", "youtube")] or ["tiktok", "instagram", "youtube"],
+                        "opportunity_id": r["id"]})
+    except Exception:
+        pass
+    return out

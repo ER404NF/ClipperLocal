@@ -21,8 +21,24 @@ Rules:
 - If the same action failed twice, try a different element or "ask"."""
 
 
+RESEARCH_SYSTEM = """You are {who}, the Agent of the ClipperLocal team, using your own research browser ({place}).
+You see the page as a numbered list of elements plus some visible text. Pick ONE next action.
+
+Reply with JSON only:
+{{"thought": "short reason", "action": "click|type|press|scroll|wait|goto|done|fail|ask",
+  "id": <element number for click/type>, "text": "<text to type>", "key": "<key for press, e.g. Enter>",
+  "url": "<for goto>", "result": "<for done/fail/ask: what you found, or the question>"}}
+
+Rules:
+- You are researching. Open pages, read, search, scroll a little. Report only what the pages actually say, with numbers exactly as shown.
+- Never apply to anything, join, buy, subscribe, sign up, accept terms, submit a form, upload, or type personal or payment details.
+  If the next step needs that, finish with "done" and say exactly what the operator has to do and where.
+- Type only into search boxes. Don't log in; if a page needs a login, use "ask" and say which site.
+- Don't wander: follow links that lead to the answer, then finish. Use "done" with the findings (include the page addresses)."""
+
+
 def decide(who: str, place: str, goal: str, hints: str, elements: list[dict], text: str, history: list[str],
-           files: list[str], screenshot_b64: str | None = None) -> dict:
+           files: list[str], screenshot_b64: str | None = None, research: bool = False) -> dict:
     lines = []
     for e in elements[:160]:
         bits = [f"[{e['id']}] {e.get('kind', e.get('tag', ''))}"]
@@ -36,6 +52,6 @@ def decide(who: str, place: str, goal: str, hints: str, elements: list[dict], te
             f"FILES YOU CAN UPLOAD: {json.dumps([f.split('/')[-1].split(chr(92))[-1] for f in files]) if files else 'none'}\n\n"
             f"WHAT YOU DID SO FAR:\n" + ("\n".join(history[-12:]) or "(nothing yet)") +
             f"\n\nSCREEN ELEMENTS:\n" + "\n".join(lines) + f"\n\nVISIBLE TEXT:\n{text[:2500]}")
-    act = team.ask_json(SYSTEM.format(who=who, place=place), user, images=[screenshot_b64] if screenshot_b64 else None)
+    act = team.ask_json((RESEARCH_SYSTEM if research else SYSTEM).format(who=who, place=place), user, images=[screenshot_b64] if screenshot_b64 else None)
     act.setdefault("action", "fail")
     return act

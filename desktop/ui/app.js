@@ -5,15 +5,16 @@ import * as L from "./pages_live.js";
 import * as G from "./pages_grow.js";
 import * as S from "./pages_setup.js";
 import * as C from "./pages_check.js";
+import * as K from "./pages_campaigns.js";
 
 const PAGES = {
   agent: W.agent, crew: W.crew, review: W.review, pipeline: W.pipeline, clips: W.clips,
   browser: L.browser, phone: L.phone, autopilot: L.autopilot, report: L.report,
   trends: G.trends, money: G.money,
-  setup: C.setup, channels: S.channels, formats: S.formats, models: S.models, brain: S.brain, settings: S.settings,
+  campaigns: K.campaigns, setup: C.setup, channels: S.channels, formats: S.formats, models: S.models, brain: S.brain, settings: S.settings,
 };
 const NAV = [
-  ["Work", [["agent", "Agent", ICON.agent], ["crew", "Production crew", ICON.crew], ["pipeline", "Pipeline", ICON.pipeline], ["clips", "Clips", ICON.clips],
+  ["Work", [["agent", "Agent", ICON.agent], ["campaigns", "Campaigns", ICON.campaigns], ["crew", "Production crew", ICON.crew], ["pipeline", "Pipeline", ICON.pipeline], ["clips", "Clips", ICON.clips],
     ["browser", "Browser", ICON.browser], ["phone", "Phone", ICON.phone], ["autopilot", "Autopilot", ICON.autopilot]]],
   ["Grow", [["report", "Daily report", ICON.report], ["trends", "Trends", ICON.trends], ["money", "Monetization", ICON.money]]],
   ["Setup", [["setup", "Setup check", ICON.setup], ["channels", "Channels", ICON.channels], ["formats", "Formats", ICON.formats], ["models", "AI models", ICON.models],
@@ -23,7 +24,7 @@ const NAV = [
 function renderNav(current) {
   const s = state.status || {};
   const su = (state.status || {}).setup || {};
-  const extra = { setup: `<span class="badge" style="${su.required_fail ? "background:var(--bad)" : su.total_fail ? "background:var(--warn)" : ""}">${su.total_fail || ""}</span>`, clips: `<span class="badge">${s.review_count || ""}</span>`, browser: `<span class="note">${(s.channels || []).length || ""}</span>`,
+  const extra = { campaigns: `<span class="badge">${(s.campaigns || {}).new || ""}</span>`, setup: `<span class="badge" style="${su.required_fail ? "background:var(--bad)" : su.total_fail ? "background:var(--warn)" : ""}">${su.total_fail || ""}</span>`, clips: `<span class="badge">${s.review_count || ""}</span>`, browser: `<span class="note">${(s.channels || []).length || ""}</span>`,
     autopilot: `<span class="note" style="color:${s.autopilot?.paused ? "var(--bad)" : s.autopilot?.enabled ? "var(--ok)" : ""}">${s.autopilot?.paused ? "paused" : s.autopilot?.enabled ? "on" : "off"}</span>` };
   $("#nav").innerHTML = NAV.map(([lbl, items]) => `<div class="navlbl">${lbl}</div>` + items.map(([id, name, icon]) =>
     `<a class="nav" href="#/${id}" ${id === current || (current === "review" && id === "crew") ? 'aria-current="page"' : ""}>${icon}${name}${extra[id] || ""}</a>`).join("")).join("");

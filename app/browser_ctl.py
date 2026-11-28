@@ -14,7 +14,9 @@ import threading
 import time
 from pathlib import Path
 
-from . import channels, config, db, network, pipeline, playbooks, uiagent
+import re
+
+from . import agent_browser, channels, config, db, network, pipeline, playbooks, uiagent
 
 TAB_BASE_PORT = 9301
 _locks: dict[str, threading.Lock] = {}
@@ -72,6 +74,10 @@ def tabs() -> list[dict]:
                     "upload_url": ch["upload_url"], "cdp_port": TAB_BASE_PORT + i,
                     "proxy": proxy if ch.get("proxy", "italy") == "italy" else (ch.get("proxy") if ch.get("proxy") not in ("", "direct") else ""),
                     "profile": str(config.DATA / "profiles" / ch["key"].replace(":", "_"))})
+    # the Agent's own research browser: its own profile, no account, direct connection (not the Italy box)
+    out.append({"key": agent_browser.AGENT_TAB, "platform": "web", "name": "research", "home_url": "https://whop.com/",
+                "upload_url": "https://whop.com/", "cdp_port": TAB_BASE_PORT - 1, "proxy": "", "agent": "Agent",
+                "profile": str(config.DATA / "profiles" / "agent_research")})
     return out
 
 
@@ -170,14 +176,33 @@ def _shot(page, key: str):
         pass
 
 
+RISKY_CLICK = re.compile(r"\b(apply|join|buy|purchase|checkout|check out|pay|subscribe|sign ?up|register|accept|agree|submit|"
+                         r"confirm|donate|upgrade|start (a )?(free )?trial|add to cart|delete|remove|unfollow|follow|send|post|"
+                         r"log ?in|sign ?in|continue with)\b", re.I)
+
+
+def research_blocked(action: str, label: str, tag: str = "", typ: str = "") -> str:
+    """Why the Agent's research browser may not do this action ('' = allowed). It reads; it never applies, buys or logs in."""
+    label = label or ""
+    if action == "click" and RISKY_CLICK.search(label):
+        return f"'{label[:40]}' would apply, buy, log in or send something. Tell the operator to do that step."
+    if action == "type" and not (typ == "search" or re.search(r"search|find|filter", label, re.I)):
+        return "only search boxes may be typed into"
+    if action == "upload":
+        return "the research browser doesn't upload files"
+    return ""
+
+
 def _domain_ok(platform: str, url: str) -> bool:
     from urllib.parse import urlparse
+    if platform == "web":
+        return agent_browser.host_ok(url)
     host = urlparse(url).hostname or ""
     return any(host == d or host.endswith("." + d) for d in playbooks.ALLOWED_DOMAINS.get(platform, []))
 
 
 def run_task(key: str, goal: str, files: list[str] | None = None, who: str = "Clipper A", hints: str = "",
-             start_url: str | None = None, max_steps: int = 30, headless: bool = False) -> dict:
+             start_url: str | None = None, max_steps: int = 30, headless: bool = False, research: bool = False) -> dict:
     """Agent loop in one account tab. Returns {ok, result | error | question, steps}."""
     files = files or []
     t = tab(key)
@@ -211,11 +236,17 @@ def run_task(key: str, goal: str, files: list[str] | None = None, who: str = "Cl
                 shot = None
                 if (config.load().get("browser") or {}).get("use_vision"):
                     shot = base64.b64encode(page.screenshot(type="jpeg", quality=50)).decode()
-                act = uiagent.decide(who, f"the {t['platform']} account tab '{key}' (url {snap['url']})", goal, hints,
-                                     snap["elements"], snap["text"], history, files, shot)
+                place_txt = f"the research browser (url {snap['url']})" if research else f"the {t['platform']} account tab '{key}' (url {snap['url']})"
+                act = uiagent.decide(who, place_txt, goal, hints, snap["elements"], snap["text"], history, files, shot, research=research)
                 a = act.get("action")
                 desc = f"{a} {act.get('id', '')} {act.get('text', '') or act.get('key', '') or act.get('url', '')}".strip()
                 el = page.locator(f'[data-cl-id="{act.get("id")}"]').first
+                if research:
+                    info = next((e for e in snap["elements"] if str(e["id"]) == str(act.get("id"))), {})
+                    why = research_blocked(a, info.get("label", ""), info.get("tag", ""), info.get("type", ""))
+                    if why:
+                        history.append(f"REFUSED {a} {act.get('id', '')}: {why}")
+                        continue
                 try:
                     if a == "done":
                         db.log(place, who, goal, act.get("result", "Done"), "done")

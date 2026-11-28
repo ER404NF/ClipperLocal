@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (autopilot, brain, browser_ctl, channels, config, crew, db, discover, health, llm, models, money,
+from . import (autopilot, brain, browser_ctl, channels, config, crew, db, discover, health, llm, models, money, opps,
                network, phone, pipeline, team, tools)
 
 app = FastAPI(title="ClipperLocal engine")
@@ -55,6 +55,7 @@ def status():
             "monetization_mode": bool((cfg.get("clipping") or {}).get("monetization_mode")),
             "layout": (cfg.get("render") or {}).get("layout", "blur"), "queue": pipeline.queue_size(),
             "channels": channels.all_channels(cfg), "streamers": [s.get("name") for s in cfg.get("streamers") or []],
+            "campaigns": {"new": db.one("SELECT COUNT(*) n FROM opportunities WHERE status='found'")["n"]},
             "setup": health.summary(), "version": health.current_version(),
             "assets": str(config.ASSETS), "italy_box": network.status(cached=True),
             "autopilot": {"enabled": bool(cfg["autopilot"].get("enabled")), "paused": browser_ctl.PAUSED.is_set()},
@@ -102,6 +103,60 @@ def setup_input(what: str, b: SetupInput):
     return res
 
 
+# ------------------------------------------------------------------ campaigns (the Agent's scouting)
+@app.get("/api/opps")
+def opps_list(status: str = "", ids: str = ""):
+    id_list = [int(x) for x in ids.split(",") if x.strip().isdigit()]
+    return {"items": opps.listing(status or None, id_list or None), "scout": opps.SCOUT}
+
+
+class ScoutReq(BaseModel):
+    focus: str = ""
+
+
+@app.post("/api/opps/scout")
+def opps_scout(r: ScoutReq):
+    if opps._scout_lock.locked():
+        raise HTTPException(409, "Already searching. Wait for it to finish.")
+    threading.Thread(target=opps.scout, args=(r.focus.strip(),), daemon=True).start()
+    return {"ok": True}
+
+
+class OppStatus(BaseModel):
+    status: str
+    note: str = ""
+    amount: float | None = None
+
+
+@app.post("/api/opps/{oid}/status")
+def opps_status(oid: int, b: OppStatus):
+    try:
+        return opps.set_status(oid, b.status, b.note, b.amount)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/opps/{oid}/study")
+def opps_study(oid: int):
+    if not opps.get(oid):
+        raise HTTPException(404)
+    threading.Thread(target=opps.study, args=(oid,), daemon=True).start()
+    return {"ok": True}
+
+
+class OppEdit(BaseModel):
+    streamer: str | None = None
+    credit_line: str | None = None
+    notes: str | None = None
+
+
+@app.patch("/api/opps/{oid}")
+def opps_edit(oid: int, b: OppEdit):
+    if not opps.get(oid):
+        raise HTTPException(404)
+    return opps.update_fields(oid, b.streamer, b.credit_line, b.notes)
+
+
 @app.get("/api/board")
 def board():
     return pipeline.board()
@@ -113,7 +168,8 @@ SETTABLE = {("clipping", "monetization_mode"), ("clipping", "clips_per_source"),
             ("research", "brave_key"), ("browser", "use_vision"), ("browser", "mode"), ("ui", "accent"),
             ("autopilot", "enabled"), ("autopilot", "timezone"), ("autopilot", "window_start"), ("autopilot", "window_end"),
             ("autopilot", "max_per_account_per_day"), ("autopilot", "require_italy_box"), ("autopilot", "min_score"),
-            ("autopilot", "gap_minutes")}
+            ("autopilot", "gap_minutes"), ("scout", "enabled"), ("scout", "time"), ("scout", "focus"), ("scout", "sites"),
+            ("scout", "max_pages")}
 
 
 class Setting(BaseModel):
@@ -431,7 +487,9 @@ class Task(BaseModel):
 
 @app.post("/api/tabs/{key}/task")
 def tab_task(key: str, t: Task):
-    threading.Thread(target=browser_ctl.run_task, args=(key, t.goal), kwargs={"who": t.who}, daemon=True).start()
+    research = key == browser_ctl.agent_browser.AGENT_TAB   # the Agent's own tab is read-only research
+    threading.Thread(target=browser_ctl.run_task, args=(key, t.goal), kwargs={"who": "Agent" if research else t.who, "research": research},
+                     daemon=True).start()
     return {"ok": True}
 
 
@@ -709,6 +767,7 @@ def main():
                      daemon=True).start()
     if "--no-workers" not in sys.argv:
         health.start()
+        opps.start()
         pipeline.start()
         phone.start()
         autopilot.start()

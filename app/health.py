@@ -274,9 +274,11 @@ def check_streamers(cfg):
     if real:
         return _item("streamers", "recommended", "Campaigns / streamers to clip", True, ", ".join(s.get("name", "?") for s in real[:5]))
     return _item("streamers", "recommended", "Campaigns / streamers to clip", False,
-                 problem="No streamer with a clipping campaign is listed. The crew only clips streamers you're allowed to.",
-                 fix=_manual(["Join a clipping campaign (for example on Whop) and note the streamer, the credit line and the allowed platforms.",
-                              "Add the streamer under 'streamers:' in config.yaml (copy config.example.yaml to config.yaml in the install folder first)."]))
+                 problem="No clipping campaign is active yet. The crew only clips streamers whose campaign you joined.",
+                 fix=_manual(["Open the Campaigns page and press 'Find campaigns'. The Agent reads the web and lists campaigns with how to apply.",
+                              "Apply to one yourself (the Agent shows the steps), then tell the Agent \"I applied\".",
+                              "It studies the rules, explains how to clip, post, submit and get paid, and the crew starts clipping that streamer."],
+                             page="campaigns", button="Open Campaigns"))
 
 
 def check_search(cfg):

@@ -16,7 +16,8 @@ from . import brain, config, db
 
 ROLES = {
     "agent": {"name": "Agent", "team": "manager", "room": "agent",
-              "job": "Talk with the operator, answer questions about the whole operation, and hand work to the right crew.",
+              "job": "Talk with the operator, answer questions about the whole operation, find clipping campaigns on the web with your own "
+                     "browser, explain how each one works and how it pays, track the operator's applications, and hand clipping work to the production crew.",
               "refuses": "Clipping, editing and posting (the production crew does those)."},
     "clipper_a": {"name": "Clipper A", "team": "production", "room": "production",
                   "job": "Hunt GTA 6 streams, pick and clip moments, review Clipper B's clips, edit clips for each platform, "
@@ -29,6 +30,17 @@ ROLES = {
 BY_NAME = {r["name"].lower(): k for k, r in ROLES.items()}
 TEAM_OF_ROOM = {"agent": ["agent"], "production": ["clipper_a", "clipper_b"]}
 _room_locks = {room: threading.Lock() for room in TEAM_OF_ROOM}
+
+AGENT_RULES = """
+Campaigns:
+- Facts about a campaign (pay, rules, platforms, deadlines, how to submit, how and when you get paid) come ONLY from tool results.
+  If the pages don't say something, say "the page doesn't say" and suggest where the operator can ask. Never fill gaps from memory.
+- You never apply to a campaign, join, accept terms, log in, or enter personal or payment details yourself. Tell the operator exactly
+  where to click and what to paste. They do the applying.
+- When the operator says they applied / were accepted / submitted clips / got paid, find the campaign with list_opportunities and
+  record it with opportunity_update. Don't ask which one if "open_campaigns" in Current state has only one match.
+- To look for new campaigns use scout_campaigns. To research something specific use agent_browse or web_search + web_read.
+"""
 
 SYSTEM = """You are {name}, one agent in the ClipperLocal team (a GTA 6 stream-clipping business run from a desktop app).
 The whole team is ONE local AI model playing three agents: Agent (manager), Clipper A and Clipper B (production crew).
@@ -127,7 +139,7 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
     for _ in range(max_steps):
         query = user_text or (db.one("SELECT content FROM chat WHERE room=? ORDER BY id DESC LIMIT 1", (room,)) or {}).get("content", "")
         sys = SYSTEM.format(name=r["name"], job=r["job"], refuses=r["refuses"],
-                            extra_rules="",
+                            extra_rules=AGENT_RULES if role == "agent" else "",
                             now=datetime.now().strftime("%Y-%m-%d %H:%M"), brain=brain.context_for(query or r["job"]))
         extra = tools.context_for(role)
         msgs = [{"role": "system", "content": sys + ("\n\nCurrent state:\n" + extra if extra else "")}] + _history(room, role)

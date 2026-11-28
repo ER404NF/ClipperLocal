@@ -29,6 +29,7 @@ DEFAULTS = {
     "network": {"italy_box_proxy": "", "expect_country": "IT"},
     "phone": {"adb": "adb", "serial": "", "edits_package": ""},
     "research": {"provider": "ddgs", "brave_key": ""},
+    "scout": {"enabled": True, "time": "10:00", "focus": "GTA 6", "sites": "", "max_pages": 10},
 }
 
 
@@ -49,6 +50,13 @@ def load() -> dict:
                 cfg.setdefault(section, {}).update(values or {})
         except Exception:
             pass
+    # streamers from campaigns the operator applied to are allowed too (see app/opps.py)
+    try:
+        from . import db
+        have = {str(x.get("name", "")).lower() for x in cfg.get("streamers") or []}
+        cfg["streamers"] = list(cfg.get("streamers") or []) + [x for x in db.campaign_allowlist() if x["name"].lower() not in have]
+    except Exception:
+        pass
     # the one team model also drives the classic agent + clip scoring
     cfg.setdefault("llm", {})
     cfg["llm"]["model"] = cfg["team"]["model"]

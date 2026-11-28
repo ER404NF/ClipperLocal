@@ -26,6 +26,19 @@ SCHEMAS = {
                     {**S(title=STR, body=STR), "required": ["title", "body"]}),
     "brain_learn": ("Save a short lesson learned (goes in 'Hooks that worked' or another learning note).",
                     {**S(lesson=STR, note=STR), "required": ["lesson"]}),
+    # --- agent: campaign scouting (own browser) and tracking
+    "scout_campaigns": ("Look for clipping campaigns on the web now (web search + the sites in Settings) and report what you found. "
+                        "Takes a few minutes; results appear in this chat and on the Campaigns page.", S(focus=STR)),
+    "list_opportunities": ("Campaigns found so far with id, title, site, pay, platforms, status (found/interested/applied/active/submitted/paid/"
+                           "rejected/expired/dismissed). Use this to find the id when the operator says 'I applied'.", S(status=STR)),
+    "opportunity_update": ("Record where the operator is with a campaign: interested, applied, active (accepted), submitted (sent clips), paid, "
+                           "rejected, expired, dismissed. 'applied' makes you study the rules and brief the production crew.",
+                           {**S(id=INT, status={"type": "string", "enum": ["interested", "applied", "active", "submitted", "paid", "rejected", "expired", "dismissed"]},
+                                note=STR, amount=NUM), "required": ["id", "status"]}),
+    "study_campaign": ("Read a campaign's rules, FAQ and payout pages again and rewrite its playbook (how to clip, post, submit, get paid).",
+                       {**S(id=INT), "required": ["id"]}),
+    "agent_browse": ("Research with your own browser: open pages, search, read. Read-only: it never applies, logs in, buys or types personal details. "
+                     "Give a clear goal and optionally a start url.", {**S(goal=STR, url=STR), "required": ["goal"]}),
     # --- production
     "find_videos": ("Search Twitch for GTA 6 content: live, clips (top 24h) or vods (one streamer). Returns refs v1, v2...",
                     {**S(kind={"type": "string", "enum": ["live", "clips", "vods"]}, streamer=STR, limit=INT), "required": ["kind"]}),
@@ -69,16 +82,18 @@ SCHEMAS = {
     "autopilot_status": ("Tomorrow's plan, today's posts, autopilot on/off, Italy box status.", S()),
 }
 
-COMMON = ["status", "pipeline", "list_clips", "handoff", "brain_search", "brain_read", "brain_write", "brain_learn"]
+COMMON = ["status", "pipeline", "list_clips", "handoff", "brain_search", "brain_read", "brain_write", "brain_learn", "list_opportunities"]
+AGENT_ONLY = ["scout_campaigns", "opportunity_update", "study_campaign", "agent_browse", "web_read"]
 PRODUCTION = ["find_videos", "start_processing", "process_link", "start_hunt", "review_clip", "edit_clip", "set_clip_status",
               "choose_layout", "start_editing", "make_compilation", "publish_request", "send_to_phone_qr", "browser_task",
               "phone_task", "check_stats", "web_search", "web_read", "save_trend", "say_to_teammate", "set_mode", "autopilot_status"]
 ALLOWED = {
-    "agent": COMMON + ["autopilot_status", "set_mode", "send_to_phone_qr", "web_search"],
+    "agent": COMMON + AGENT_ONLY + ["autopilot_status", "set_mode", "send_to_phone_qr", "web_search"],
     "clipper_a": COMMON + PRODUCTION,
     "clipper_b": COMMON + PRODUCTION,
 }
 OWNER_TEAM = {t: "production" for t in PRODUCTION}
+OWNER_TEAM.update({t: "agent" for t in AGENT_ONLY if t != "web_read"})
 
 
 def schemas_for(role: str) -> list[dict]:
@@ -88,7 +103,12 @@ def schemas_for(role: str) -> list[dict]:
 def context_for(role: str) -> str:
     counts = {r["status"]: r["n"] for r in db.rows("SELECT status, COUNT(*) n FROM clips GROUP BY status")}
     busy = db.rows("SELECT status, COUNT(*) n FROM sources WHERE status NOT IN ('done','error') GROUP BY status")
-    return json.dumps({"clips": counts, "sources_in_progress": {r["status"]: r["n"] for r in busy}})
+    ctx = {"clips": counts, "sources_in_progress": {r["status"]: r["n"] for r in busy}}
+    opps = db.rows("SELECT id, title, site, status FROM opportunities WHERE status NOT IN ('dismissed','rejected','expired','paid') "
+                   "ORDER BY updated_at DESC LIMIT 8")
+    if opps:
+        ctx["open_campaigns"] = opps
+    return json.dumps(ctx)
 
 
 # ------------------------------------------------------------------ implementations
@@ -297,6 +317,30 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
             if args.get("layout"):
                 config.save_setting("render", "layout", args["layout"])
             return {"ok": True, "applies_to": "videos processed from now on"}, {}
+        if name == "scout_campaigns":
+            from . import opps
+            if opps._scout_lock.locked():
+                return {"ok": False, "note": "already searching"}, {}
+            _in_background(opps.scout, args.get("focus", ""))
+            return {"ok": True, "note": "searching the web now; I'll post what I find in this chat in a few minutes"}, {}
+        if name == "list_opportunities":
+            from . import opps
+            rows = opps.listing(args.get("status") or None)
+            return {"campaigns": [{"id": o["id"], "title": o["title"], "site": o["site"], "pay": o["payout_text"] or "not stated",
+                                   "platforms": o["platforms"], "streamer": o["streamer"], "status": o["status"], "confidence": o["confidence"],
+                                   "url": o["url"]} for o in rows[:20]]}, {}
+        if name == "opportunity_update":
+            from . import opps
+            o = opps.set_status(int(args["id"]), args["status"], args.get("note", ""), args.get("amount"))
+            return {"ok": True, "id": o["id"], "status": o["status"], "title": o["title"]}, {"opportunities": [o["id"]]}
+        if name == "study_campaign":
+            from . import opps
+            _in_background(opps.study, int(args["id"]))
+            return {"ok": True, "note": "reading the campaign pages now; the explanation will appear in this chat"}, {}
+        if name == "agent_browse":
+            from . import agent_browser, browser_ctl
+            return browser_ctl.run_task(agent_browser.AGENT_TAB, args["goal"], who=me["name"], start_url=args.get("url") or None,
+                                        max_steps=20, research=True), {}
         if name == "autopilot_status":
             from . import autopilot
             return autopilot.summary(), {}
