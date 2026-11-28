@@ -152,6 +152,7 @@ def test_remotion_render_builds_the_cli_call_and_cleans_up(monkeypatch, tmp_path
     monkeypatch.setattr(remotion_engine, "node_exe", lambda: "node")
     monkeypatch.setattr(remotion_engine, "cli_js", lambda: proj / "cli.js")
     monkeypatch.setattr(remotion_engine, "_probe_size", lambda p: (1920, 1080))
+    monkeypatch.setattr(remotion_engine, "_cache_bytes", lambda: 1 << 30)   # would otherwise ask nvidia-smi
     calls = []
 
     def fake_run(cmd, **k):
