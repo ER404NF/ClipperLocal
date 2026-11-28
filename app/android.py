@@ -239,7 +239,8 @@ def run_task(goal: str, files: list[str] | None = None, who: str = "Clipper B", 
                     key = {"enter": 66, "back": 4, "home": 3}.get((act.get("key") or "enter").lower(), 66)
                     shell(f"input keyevent {key}")
                 elif a == "scroll":
-                    shell("input swipe 540 1500 540 700 300")
+                    up = str(act.get("direction", "")).lower() == "up"
+                    shell("input swipe 540 700 540 1500 300" if up else "input swipe 540 1500 540 700 300")
                 elif a == "wait":
                     time.sleep(4)
                 else:

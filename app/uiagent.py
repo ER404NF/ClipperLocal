@@ -10,7 +10,7 @@ You see the screen as a numbered list of elements plus some visible text. Pick O
 Reply with JSON only:
 {{"thought": "short reason", "action": "click|type|upload|press|scroll|wait|goto|done|fail|ask",
   "id": <element number for click/type/upload>, "text": "<text to type>", "key": "<key for press, e.g. Enter>",
-  "url": "<for goto>", "file": <index of the file to upload, default 0>, "result": "<for done/fail/ask: what happened or the question>"}}
+  "url": "<for goto>", "direction": "down|up (for scroll, default down)", "file": <index of the file to upload, default 0>, "result": "<for done/fail/ask: what happened or the question>"}}
 
 Rules:
 - Work toward the goal directly. Don't scroll around or open unrelated pages. Scroll only to reach something you need.
@@ -27,7 +27,7 @@ You see the page as a numbered list of elements plus some visible text. Pick ONE
 Reply with JSON only:
 {{"thought": "short reason", "action": "click|type|press|scroll|wait|goto|done|fail|ask",
   "id": <element number for click/type>, "text": "<text to type>", "key": "<key for press, e.g. Enter>",
-  "url": "<for goto>", "result": "<for done/fail/ask: what you found, or the question>"}}
+  "url": "<for goto>", "direction": "down|up (for scroll, default down)", "result": "<for done/fail/ask: what you found, or the question>"}}
 
 Rules:
 - You are researching. Open pages, read, search, scroll a little. Report only what the pages actually say, with numbers exactly as shown.

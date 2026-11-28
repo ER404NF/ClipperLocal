@@ -44,6 +44,11 @@ def fetch(url: str, kind: str, out_dir: Path, options: dict) -> Path:
             found[0].rename(target)
         else:
             raise RuntimeError(f"Download failed: {(p.stderr or p.stdout)[-800:]}")
+    # yt-dlp can exit "successfully" with an empty stub (for example when the recording tool couldn't read the stream)
+    if target.stat().st_size < 50_000 or duration(target) <= 0:
+        target.unlink(missing_ok=True)
+        raise RuntimeError("The download produced an empty or unreadable video (the stream may be offline, private, or blocked). "
+                           + ((p.stderr or p.stdout or "").strip()[-400:]))
     return target
 
 
@@ -52,7 +57,10 @@ def duration(path: Path) -> float:
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
         capture_output=True, text=True,
     ).stdout.strip()
-    return float(out or 0)
+    try:
+        return float(out or 0)
+    except ValueError:   # "N/A": a recording that was cut off before its index was written
+        return 0.0
 
 
 def video_size(path: Path) -> tuple[int, int]:

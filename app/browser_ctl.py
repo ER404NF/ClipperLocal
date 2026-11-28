@@ -299,7 +299,7 @@ def run_task(key: str, goal: str, files: list[str] | None = None, who: str = "Cl
     place = f"tab:{key}"
     _stop.discard(key)
     db.log(place, who, goal, "Started", "now")
-    history, scrolls = [], 0
+    history, scrolls, ups = [], 0, 0
     try:
         with Session(key, headless=headless) as s:
             page = s.page
@@ -376,11 +376,17 @@ def run_task(key: str, goal: str, files: list[str] | None = None, who: str = "Cl
                     elif a == "press":
                         page.keyboard.press(act.get("key") or "Enter")
                     elif a == "scroll":
-                        scrolls += 1
-                        if scrolls > 6:
+                        up = str(act.get("direction", "")).lower() == "up"
+                        if up:                       # going back up is allowed as far as it has gone down
+                            ups += 1
+                            refuse = ups > scrolls
+                        else:
+                            scrolls += 1
+                            refuse = scrolls > 10
+                        if refuse:
                             history.append("scroll refused: stop scrolling, act on what you see or ask")
                             continue
-                        page.mouse.wheel(0, 650)
+                        page.mouse.wheel(0, -650 if up else 650)
                     elif a == "wait":
                         time.sleep(4)
                     elif a == "goto":
