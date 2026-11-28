@@ -165,8 +165,8 @@ the chat: *"Today I found this campaign on this site. Here is how to apply."*
   - campaign scouting on the real web: the page reading and the AI's extraction were tested on sample pages with a local
     8B model (correct, and every quote verified), but real campaign sites (e.g. Whop) may need their listing address
     added in the search settings, and reading ten pages takes several minutes on a laptop GPU
-  - the Remotion engine on a real game clip: it was installed by the app's own step and rendered for all five layouts on a
-    test video (hook, word-highlight captions, credit, progress bar and audio all checked), but not on real stream footage
+  - the Remotion engine on real stream footage: it was installed by the app's own step and rendered for all five layouts on a
+    generated test video (hook, word-highlight captions, credit, progress bar and audio all checked)
   - reading post links and the dry-run stop on the real TikTok, YouTube and Instagram/Edits screens
   - the real TikTok, YouTube and Instagram/Edits screens. These sites change, so expect to tune `app/playbooks.py`.
   - Whisper captions and the Italy box
