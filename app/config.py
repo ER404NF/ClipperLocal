@@ -26,7 +26,7 @@ DEFAULTS = {
     "team": {"model": "qwen3.5:9b", "parallel": 2, "ctx": 12288},
     "autopilot": {"enabled": False, "timezone": "Europe/Istanbul", "window_start": "16:00", "window_end": "22:00",
                   "max_per_account_per_day": 2, "require_italy_box": True, "min_score": 6.0, "gap_minutes": 15, "dry_run": False},
-    "network": {"italy_box_proxy": "", "expect_country": "IT"},
+    "network": {"italy_box_proxy": "", "expect_country": "IT", "verify_tab_exit": True},
     "phone": {"adb": "adb", "serial": "", "edits_package": ""},
     "research": {"provider": "ddgs", "brave_key": ""},
     "scout": {"enabled": True, "time": "10:00", "focus": "GTA 6", "sites": "", "max_pages": 10},

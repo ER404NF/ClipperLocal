@@ -1,6 +1,9 @@
 """Talks to the local Ollama server. Everything stays on this computer."""
 import json
 import re
+import threading
+import time
+
 import requests
 
 
@@ -10,6 +13,51 @@ def available(cfg) -> bool:
         return requests.get(f"{url}/api/tags", timeout=2).ok
     except Exception:
         return False
+
+
+_ping = {"model": None, "at": 0.0, "ok": None, "msg": "", "busy": False}
+
+
+def _do_ping(cfg) -> tuple[bool, str]:
+    llm_cfg = cfg.get("llm") or {}
+    url = llm_cfg.get("ollama_url", "http://127.0.0.1:11434")
+    model = (cfg.get("team") or {}).get("model") or llm_cfg.get("model", "")
+    body = {"model": model, "messages": [{"role": "user", "content": "Reply with the single word: ok"}], "stream": False, "think": False,
+            "options": {"num_predict": 16}}
+    try:
+        r = requests.post(f"{url}/api/chat", json=body, timeout=480)
+        if r.status_code == 400 and "think" in r.text:
+            body.pop("think")
+            r = requests.post(f"{url}/api/chat", json=body, timeout=480)
+    except requests.Timeout:
+        return False, "it didn't answer within 8 minutes (this PC may be too slow for this model)"
+    except requests.RequestException as e:
+        return False, f"can't reach Ollama ({e.__class__.__name__})"
+    if r.status_code == 404:
+        return False, f"Ollama has no model called '{model}'. Download it or pick another one"
+    if r.status_code >= 400:
+        return False, f"Ollama error {r.status_code}: {r.text[:160]}"
+    return True, "answers"
+
+
+def ping_status(cfg) -> tuple[bool | None, str]:
+    """(ok, message) of a real test question to the model. Cached for 10 minutes (2 after a failure); the question runs in
+    the background, so this returns (None, '') until the first answer is in."""
+    model = (cfg.get("team") or {}).get("model")
+    fresh = _ping["model"] == model and time.time() - _ping["at"] < (600 if _ping["ok"] else 120)
+    if not fresh and not _ping["busy"]:
+        _ping["busy"] = True
+
+        def go():
+            try:
+                ok, msg = _do_ping(cfg)
+                _ping.update(model=model, at=time.time(), ok=ok, msg=msg)
+            finally:
+                _ping["busy"] = False
+        threading.Thread(target=go, daemon=True).start()
+    if _ping["model"] != model:
+        return None, ""
+    return _ping["ok"], _ping["msg"]
 
 
 def ask_json(cfg, system: str, user: str) -> dict:
@@ -64,7 +112,9 @@ def score_window(cfg, streamer: str, transcript: str, signals: str) -> dict:
             "hook": " ".join(words[:7]).upper() if words else "WAIT FOR IT...",
             "title": f"{streamer} in GTA 6",
             "description": "#gta6 #gtavi #gaming",
-            "reason": f"LLM unavailable ({e.__class__.__name__}), heuristic score only",
+            "reason": f"AI scoring failed ({e.__class__.__name__}), placeholder score",
+            "fallback": True,
+            "error": f"{e.__class__.__name__}: {str(e)[:200]}",
         }
 
 

@@ -52,3 +52,81 @@ def test_the_same_account_always_gets_the_same_port():
     channels.save("tiktok", "main", "browser")
     assert ports() == ports()
     assert db.tab_port("tiktok:main") == ports()["tiktok:main"]
+
+
+# ------------------------------------------------------------------ a tab that should exit through Italy must prove it
+class FakePage:
+    def __init__(self, answers):
+        self.answers, self.closed = answers, False
+
+    def goto(self, url):
+        pass
+
+    def evaluate(self, js, url):
+        a = self.answers[url]
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    def close(self):
+        self.closed = True
+
+
+class FakeCtx:
+    def __init__(self, answers):
+        self.page = FakePage(answers)
+
+    def new_page(self):
+        return self.page
+
+
+ITALY = {"proxy": "socks5://100.1.1.1:1080"}
+
+
+@pytest.fixture(autouse=True)
+def fresh_cache():
+    browser_ctl._exit_cache.clear()
+
+
+def test_a_tab_exiting_through_italy_may_work():
+    ctx = FakeCtx({"https://ipinfo.io/json": {"country": "IT"}})
+    assert browser_ctl.exit_guard(ctx, "tiktok:a", ITALY, "IT") == "" and ctx.page.closed
+
+
+def test_a_tab_exiting_through_turkey_is_stopped_and_told_what_to_do():
+    ctx = FakeCtx({"https://ipinfo.io/json": {"country": "TR"}})
+    msg = browser_ctl.exit_guard(ctx, "tiktok:a", ITALY, "IT")
+    assert "TR, not IT" in msg and "reopen ClipperLocal" in msg and "Nothing was posted" in msg
+
+
+def test_a_tab_that_cannot_prove_its_country_is_stopped():
+    ctx = FakeCtx({"https://ipinfo.io/json": RuntimeError("blocked"), "https://api.country.is/": RuntimeError("blocked")})
+    assert "Couldn't confirm" in browser_ctl.exit_guard(ctx, "tiktok:a", ITALY, "IT")
+
+
+def test_the_second_service_is_used_when_the_first_is_down():
+    ctx = FakeCtx({"https://ipinfo.io/json": RuntimeError("down"), "https://api.country.is/": {"country": "it"}})
+    assert browser_ctl.exit_guard(ctx, "tiktok:a", ITALY, "IT") == ""
+
+
+def test_a_direct_tab_is_not_checked():
+    ctx = FakeCtx({})
+    assert browser_ctl.exit_guard(ctx, "tiktok:a", {"proxy": ""}, "IT") == ""
+
+
+def test_the_answer_is_remembered_for_a_few_minutes():
+    ctx = FakeCtx({"https://ipinfo.io/json": {"country": "IT"}})
+    browser_ctl.exit_guard(ctx, "tiktok:a", ITALY, "IT")
+    ctx.page.answers = {}   # would raise KeyError if asked again
+    assert browser_ctl.exit_guard(ctx, "tiktok:a", ITALY, "IT") == ""
+
+
+def test_when_a_second_page_is_not_allowed_the_current_page_is_used():
+    class NoNewPage:
+        def new_page(self):
+            raise RuntimeError("not supported")
+    current = FakePage({"https://ipinfo.io/json": {"country": "IT"}})
+    assert browser_ctl.exit_guard(NoNewPage(), "tiktok:a", ITALY, "IT", page=current) == ""
+    assert not current.closed   # it's the account's own page: never closed
+    browser_ctl._exit_cache.clear()
+    assert "Couldn't confirm" in browser_ctl.exit_guard(NoNewPage(), "tiktok:b", ITALY, "IT", page=None)

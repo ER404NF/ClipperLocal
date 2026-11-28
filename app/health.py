@@ -130,8 +130,11 @@ def check_model(cfg):
         return _item("model", "required", label, False,
                      problem=f"'{name}' can't use tools, and the crew needs that. Pick a different model.", fix=choose)
     if have:
+        ok, msg = llm.ping_status(cfg)
+        if ok is False:
+            return _item("model", "required", label, False, problem=f"'{name}' is installed but didn't answer a test question: {msg}.", fix=choose)
         sees = "sees screenshots" if caps and "vision" in caps else "text only"
-        return _item("model", "required", label, True, f"{name} · {sees}")
+        return _item("model", "required", label, True, f"{name} · {sees}" + (" · answers" if ok else " · testing…"))
     return _item("model", "required", label, False, problem=f"The model '{name}' isn't downloaded on this PC.", fix=choose)
 
 

@@ -210,6 +210,59 @@ def _finish(page, key: str, t: dict, result: str, steps: int, who: str, goal: st
     return {"ok": True, "result": result, "steps": steps, "proof": proof, "link": link}
 
 
+_exit_cache: dict[str, tuple[str, float]] = {}
+EXIT_SERVICES = (("https://ipinfo.io/json", "country"), ("https://api.country.is/", "country"))
+
+
+def tab_exit_country(ctx, key: str, fresh: bool = False, fallback_page=None) -> str:
+    """The country this tab's own network connection exits from (asked from inside the tab, through its proxy). '' = couldn't tell."""
+    hit = _exit_cache.get(key)
+    if hit and not fresh and time.time() - hit[1] < 300:
+        return hit[0]
+    country = ""
+    own = True
+    try:
+        page = ctx.new_page()
+        page.goto("about:blank")
+    except Exception:   # some embedded browsers don't allow a second page: ask from the tab's current page instead
+        page, own = fallback_page, False
+    if page is None:
+        return ""
+    try:
+        for url, field in EXIT_SERVICES:
+            try:
+                j = page.evaluate("async (u) => { const r = await fetch(u, {cache: 'no-store'}); return await r.json(); }", url)
+                country = str((j or {}).get(field) or "").upper()
+            except Exception:
+                country = ""
+            if country:
+                break
+    finally:
+        if own:
+            try:
+                page.close()
+            except Exception:
+                pass
+    if country:
+        _exit_cache[key] = (country, time.time())
+    return country
+
+
+def exit_guard(ctx, key: str, t: dict, expect: str, page=None) -> str:
+    """'' when this tab may work. Otherwise why not: a tab that should go through the Italy box but exits from somewhere else
+    (a proxy changed after the tab was opened, a dead proxy, a leak) must never post."""
+    if not t.get("proxy"):
+        return ""   # the operator chose a direct connection for this account
+    got = tab_exit_country(ctx, key, fallback_page=page)
+    if not got:
+        return (f"Couldn't confirm which country {key}'s tab connects from. Check the Italy box and the internet, "
+                "then try again (or turn off 'Check each tab's country' in Settings if this keeps happening). Nothing was posted.")
+    if got != (expect or "IT").upper():
+        return (f"{key}'s tab connects from {got}, not {(expect or 'IT').upper()}. Close and reopen ClipperLocal so the tab picks up "
+                "its proxy, and check that the Italy box is on. Nothing was posted.")
+    return ""
+
+
 def research_blocked(action: str, label: str, tag: str = "", typ: str = "") -> str:
     """Why the Agent's research browser may not do this action ('' = allowed). It reads; it never applies, buys or logs in."""
     label = label or ""
@@ -250,6 +303,11 @@ def run_task(key: str, goal: str, files: list[str] | None = None, who: str = "Cl
     try:
         with Session(key, headless=headless) as s:
             page = s.page
+            net = config.load().get("network") or {}
+            bad = exit_guard(s.ctx, key, t, net.get("expect_country", "IT"), page) if net.get("verify_tab_exit", True) else ""
+            if bad:
+                db.log(place, who, goal, bad, "failed")
+                return {"ok": False, "error": bad}
             if start_url:
                 page.goto(start_url, wait_until="domcontentloaded", timeout=45000)
             for step in range(max_steps):

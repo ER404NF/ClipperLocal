@@ -45,6 +45,15 @@ def credit_for(cfg, streamer: str) -> str:
     return (s or {}).get("credit") or (f"twitch.tv/{streamer}" if streamer else "")
 
 
+def scoring_warning(moments: list[dict]) -> str:
+    """'' when the AI scored every moment; otherwise a plain warning (the scores and hooks of failed ones are placeholders)."""
+    failed = [m for m in moments if m.get("fallback")]
+    if not failed:
+        return ""
+    return (f"The AI couldn't score {len(failed)} of {len(moments)} clips ({failed[0].get('error', 'unknown error')}). Their scores, hooks and "
+            "titles are placeholders, so look at them yourself. Open Setup check to see whether the AI model answers.")
+
+
 def process_source(sid: int):
     cfg = config.load()
     src = db.one("SELECT * FROM sources WHERE id=?", (sid,))
@@ -69,6 +78,10 @@ def process_source(sid: int):
         db.set_source(sid, status="finding", message="finding best moments")
         moments = highlights.find(cfg, video, dur, segs, src["streamer"] or "", say)
 
+        warn = scoring_warning(moments)
+        if warn:
+            from . import team
+            team.post("agent", warn, {"error": True}, room="agent")
         db.set_source(sid, status="rendering")
         credit = credit_for(cfg, src["streamer"])
         for i, m in enumerate(moments):
@@ -78,7 +91,7 @@ def process_source(sid: int):
                               description=m.get("description", ""), reason=m.get("reason", ""),
                               status="rendering", found_by=src.get("crew") or "")
             _render_clip(cfg, cid, video, segs, credit)
-        db.set_source(sid, status="done", message=f"{len(moments)} clips ready for review")
+        db.set_source(sid, status="done", message=f"{len(moments)} clips ready for review" + (" · AI scoring failed, scores are placeholders" if warn else ""))
     except Exception as e:
         traceback.print_exc()
         db.set_source(sid, status="error", message=str(e)[:500])

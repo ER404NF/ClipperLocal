@@ -177,7 +177,7 @@ def board():
 
 SETTABLE = {("clipping", "monetization_mode"), ("clipping", "clips_per_source"), ("render", "layout"), ("render", "watermark"),
             ("render", "captions"), ("team", "model"), ("team", "parallel"), ("network", "italy_box_proxy"),
-            ("network", "expect_country"), ("phone", "serial"), ("phone", "edits_package"), ("research", "provider"),
+            ("network", "expect_country"), ("network", "verify_tab_exit"), ("phone", "serial"), ("phone", "edits_package"), ("research", "provider"),
             ("research", "brave_key"), ("browser", "use_vision"), ("browser", "mode"), ("ui", "accent"),
             ("autopilot", "enabled"), ("autopilot", "timezone"), ("autopilot", "window_start"), ("autopilot", "window_end"),
             ("autopilot", "max_per_account_per_day"), ("autopilot", "require_italy_box"), ("autopilot", "min_score"),
