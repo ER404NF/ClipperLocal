@@ -23,6 +23,13 @@ export function oppCard(o) {
     a === "paid"
       ? `<input data-amt="${o.id}" type="number" min="0" step="0.01" placeholder="Amount (optional)" style="width:150px"><button class="btn sm ${cls || ""}" data-opp-act="${a}" data-id="${o.id}">${label}</button>`
       : `<button class="btn sm ${cls || ""}" data-opp-act="${a}" data-id="${o.id}">${label}</button>`).join("");
+  const subs = o.submissions || [];
+  const todo = subs.filter((x) => x.status === "to_submit");
+  const links = subs.length ? `<div class="col" style="gap:6px"><b class="small">Posted clips${todo.length ? ` · ${todo.length} to submit` : ""}</b>${subs.slice(0, 6).map((x) => `<div class="row small" style="gap:8px;flex-wrap:wrap">
+      <span class="mono mut">#${x.clip_id}</span><span class="sub">${esc(x.channel)}</span>
+      ${x.link ? `<a class="mut" href="${esc(x.link)}" target="_blank" rel="noopener" style="overflow:hidden;text-overflow:ellipsis;max-width:260px;white-space:nowrap">${esc(x.link)}</a><button class="btn sm" data-sub-copy="${esc(x.link)}">Copy link</button>`
+        : `<input data-sub-link="${x.id}" placeholder="Paste the post's link" style="width:220px;height:26px">`}
+      ${x.status === "to_submit" ? `<button class="btn sm pri" data-sub-done="${x.id}">I submitted this</button>` : `<span class="pill ok">submitted</span>`}</div>`).join("")}</div>` : "";
   const detail = `
     ${info.how_to_apply && info.how_to_apply.length ? `<b class="small">How to apply</b>${list(info.how_to_apply)}` : ""}
     ${pb.summary ? `<b class="small">How it works</b><div class="small mut">${esc(pb.summary)}</div>` : ""}
@@ -39,6 +46,7 @@ export function oppCard(o) {
     <div class="small">${o.payout_text ? esc(o.payout_text) : `<span class="sub">Payout not stated on the page</span>`}</div>
     <div class="row" style="gap:6px">${o.platforms.map((p) => `<span class="pill">${esc(p)}</span>`).join("") || `<span class="tiny sub">platforms not stated</span>`}
       <label class="row tiny sub" style="gap:6px;margin-left:auto">Streamer to clip <input data-opp-streamer="${o.id}" value="${esc(o.streamer)}" placeholder="twitch name" style="width:140px;height:26px"></label></div>
+    ${links}
     <details><summary class="small acc-t" style="cursor:pointer">Details</summary><div class="col" style="gap:8px;margin-top:8px">${detail || `<span class="small sub">No more details were found on the page.</span>`}</div></details>
     <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm" data-opp-open="${esc(o.url)}">Open the page</button>${acts}</div></div>`;
 }
@@ -48,6 +56,14 @@ export function bindOpp(el, refresh) {
   el.addEventListener("click", async (e) => {
     const open = e.target.closest("[data-opp-open]");
     if (open) return openPage(open.dataset.oppOpen);
+    const cp = e.target.closest("[data-sub-copy]");
+    if (cp) { try { await navigator.clipboard.writeText(cp.dataset.subCopy); toast("Link copied"); } catch (err) { toast(cp.dataset.subCopy); } return; }
+    const sd = e.target.closest("[data-sub-done]");
+    if (sd) {
+      const inp = $(`[data-sub-link="${sd.dataset.subDone}"]`, el);
+      await guard(() => post(`/api/opps/submissions/${sd.dataset.subDone}`, { status: "submitted", link: inp ? inp.value : null }));
+      toast("Marked as submitted"); refresh && refresh(); return;
+    }
     const b = e.target.closest("[data-opp-act]");
     if (!b) return;
     const id = b.dataset.id, act = b.dataset.oppAct;

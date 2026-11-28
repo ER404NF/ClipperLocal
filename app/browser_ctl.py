@@ -16,7 +16,7 @@ from pathlib import Path
 
 import re
 
-from . import agent_browser, channels, config, db, network, pipeline, playbooks, uiagent
+from . import agent_browser, channels, config, db, network, pipeline, playbooks, postlinks, uiagent
 
 TAB_BASE_PORT = 9301
 _locks: dict[str, threading.Lock] = {}
@@ -181,6 +181,35 @@ RISKY_CLICK = re.compile(r"\b(apply|join|buy|purchase|checkout|check out|pay|sub
                          r"log ?in|sign ?in|continue with)\b", re.I)
 
 
+FINAL_BUTTON = re.compile(r"^\s*(post|share|publish|schedule|upload now)\s*$", re.I)   # the button that really publishes
+
+
+def _label_of(snap: dict, eid) -> str:
+    for e in snap.get("elements", []):
+        if str(e.get("id")) == str(eid):
+            return e.get("label", "")
+    return ""
+
+
+def _finish(page, key: str, t: dict, result: str, steps: int, who: str, goal: str) -> dict:
+    """End of a task: keep a screenshot as proof and try to read the post's link."""
+    proof, link = "", ""
+    try:
+        d = config.DATA / "proofs"
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / f"{key.replace(':', '_')}_{int(time.time())}.jpg"
+        page.screenshot(path=str(f), type="jpeg", quality=60)
+        proof = str(f)
+    except Exception:
+        pass
+    try:
+        hrefs = page.evaluate("() => [...document.querySelectorAll('a[href]')].map(a => a.href).slice(0, 300)")
+    except Exception:
+        hrefs = []
+    link = postlinks.find_link(t["platform"], page.url, result) or postlinks.find_link_in_list(t["platform"], hrefs)
+    return {"ok": True, "result": result, "steps": steps, "proof": proof, "link": link}
+
+
 def research_blocked(action: str, label: str, tag: str = "", typ: str = "") -> str:
     """Why the Agent's research browser may not do this action ('' = allowed). It reads; it never applies, buys or logs in."""
     label = label or ""
@@ -202,7 +231,8 @@ def _domain_ok(platform: str, url: str) -> bool:
 
 
 def run_task(key: str, goal: str, files: list[str] | None = None, who: str = "Clipper A", hints: str = "",
-             start_url: str | None = None, max_steps: int = 30, headless: bool = False, research: bool = False) -> dict:
+             start_url: str | None = None, max_steps: int = 30, headless: bool = False, research: bool = False,
+             dry_run: bool = False) -> dict:
     """Agent loop in one account tab. Returns {ok, result | error | question, steps}."""
     files = files or []
     t = tab(key)
@@ -248,9 +278,17 @@ def run_task(key: str, goal: str, files: list[str] | None = None, who: str = "Cl
                         history.append(f"REFUSED {a} {act.get('id', '')}: {why}")
                         continue
                 try:
+                    if dry_run and a == "click" and FINAL_BUTTON.match(_label_of(snap, act.get("id"))):
+                        label = _label_of(snap, act.get("id")).strip()
+                        res = _finish(page, key, t, f"Dry run: everything is filled in. Stopped before pressing '{label}'.", step + 1, who, goal)
+                        res["dry_run"] = True
+                        db.log(place, who, goal, f"Dry run: stopped before '{label}'", "done")
+                        return res
                     if a == "done":
                         db.log(place, who, goal, act.get("result", "Done"), "done")
-                        return {"ok": True, "result": act.get("result", ""), "steps": step + 1}
+                        if research:
+                            return {"ok": True, "result": act.get("result", ""), "steps": step + 1}
+                        return _finish(page, key, t, act.get("result", ""), step + 1, who, goal)
                     if a == "fail":
                         db.log(place, who, goal, act.get("result", "Failed"), "failed")
                         return {"ok": False, "error": act.get("result", "couldn't finish"), "steps": step + 1}
@@ -309,14 +347,17 @@ def run_task(key: str, goal: str, files: list[str] | None = None, who: str = "Cl
         lock.release()
 
 
-def post(key: str, clip_id: int, caption: str, title: str, when: str | None, who: str) -> dict:
+def post(key: str, clip_id: int, caption: str, title: str, when: str | None, who: str, dry_run: bool = False) -> dict:
     """Upload + post or schedule one clip in an account tab, following the platform playbook."""
     t = tab(key)
     version = {"tiktok": "tiktok", "instagram": "reels", "youtube": "shorts"}[t["platform"]]
     f = clip_file(clip_id, version)
     goal = (f"Post the video file as a new {t['platform']} post. Title: {title!r}. Caption: {caption!r}. "
             + (f"Schedule it for {when}." if when else "Post it now."))
-    return run_task(key, goal, [f], who=who, hints=playbooks.tab_hint(t["platform"], "post"), start_url=t["upload_url"])
+    dry = dry_run or bool((config.load().get("autopilot") or {}).get("dry_run"))
+    if dry:
+        goal += " DRY RUN: do everything except pressing the final Post/Share/Publish/Schedule button, then say it is ready."
+    return run_task(key, goal, [f], who=who, hints=playbooks.tab_hint(t["platform"], "post"), start_url=t["upload_url"], dry_run=dry)
 
 
 def take_over(key: str):

@@ -296,6 +296,17 @@ def check_search(cfg):
     return _item("search", "optional", "Web search", True, "Brave" if r.get("provider") == "brave" else "DuckDuckGo")
 
 
+def check_remotion(cfg):
+    if setup_steps.remotion_ready():
+        on = (cfg.get("render") or {}).get("engine") == "remotion"
+        return _item("remotion", "optional", "Animated edits (Remotion)", True, "installed" + ("" if on else " · switch it on in Settings → Video engine"))
+    return _item("remotion", "optional", "Animated edits (Remotion)", False,
+                 problem="Optional. Makes animated hooks and word-by-word pop-in captions. Needs Node.js, Remotion and a browser (about 600 MB). "
+                         "Free for individuals and teams up to 3 people; larger companies need a license (remotion.dev/license). "
+                         "The built-in ffmpeg edits keep working without it.",
+                 fix=_auto("remotion", "Download Node.js, Remotion and its browser", 600))
+
+
 def check_update(cfg):
     rel = latest_release() if _rel["data"] is not None else None
     if _rel["data"] is None:
@@ -308,7 +319,7 @@ def check_update(cfg):
 
 
 CHECKS = [check_ollama, check_model, check_ffmpeg, check_webview2, check_whisper, check_adb, check_phone, check_edits,
-          check_tailscale, check_italy, check_twitch, check_channels, check_streamers, check_search, check_update]
+          check_tailscale, check_italy, check_twitch, check_channels, check_streamers, check_search, check_remotion, check_update]
 
 
 def checks(cfg: dict | None = None) -> list[dict]:
@@ -439,6 +450,11 @@ def _fix_tailscale(arg=None):
     raise StepFailed("Tailscale didn't finish installing within 5 minutes. Press Try again, or install it yourself from tailscale.com.")
 
 
+def _fix_remotion(arg=None):
+    setup_steps.step_node()
+    setup_steps.step_remotion()
+
+
 def _fix_model(arg=None):
     name = arg or config.load()["team"]["model"]
     if not winenv.ensure_ollama(wait=40):
@@ -474,7 +490,7 @@ ACTIONS = {
     "webview2": ("App window (WebView2)", _fix_webview2), "ollama": ("AI engine (Ollama)", _fix_ollama),
     "ffmpeg": ("Video tools (ffmpeg)", _fix_ffmpeg), "adb": ("Phone tools (adb)", _fix_adb),
     "whisper": ("Captions model", _fix_whisper), "tailscale": ("Tailscale", _fix_tailscale),
-    "model": ("AI model", _fix_model), "update": ("App update", _fix_update),
+    "remotion": ("Animated edits (Remotion)", _fix_remotion), "model": ("AI model", _fix_model), "update": ("App update", _fix_update),
 }
 ORDER = list(ACTIONS)
 

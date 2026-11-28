@@ -100,7 +100,7 @@ export const phone = {
 
 // ------------------------------------------------------------------ Autopilot
 const methodLabel = { native: "scheduled inside the app", phone: "phone · Edits", tab: "account tab", api: "API" };
-const itemCls = (s) => ({ posted: "ok-t", scheduled: "ok-t", failed: "bad-t", needs_you: "warn-t", working: "acc-t" }[s] || "sub");
+const itemCls = (s) => ({ posted: "ok-t", scheduled: "ok-t", failed: "bad-t", needs_you: "warn-t", working: "acc-t", dry_run: "acc-t" }[s] || "sub");
 export const autopilot = {
   render(el) {
     el.innerHTML = header("Autopilot", "Approve tomorrow's plan tonight. The crew schedules and posts, you check in whenever you want.",
@@ -123,7 +123,7 @@ export const autopilot = {
     const rows = (items) => items.length ? `<thead><tr><th>Time</th><th>Account</th><th>Clip</th><th>How</th><th>Crew</th><th>Status</th><th></th></tr></thead><tbody>${items.map((i) => `<tr>
       <td class="mono mut">${esc(i.at)}</td><td><b style="font-weight:500">${esc(i.channel)}</b></td><td class="mut">#${i.clip_id} ${esc((i.title || "").slice(0, 44))}</td>
       <td class="mut small">${methodLabel[i.method] || i.method}${i.method === "native" ? ` <span class="ok-t">· PC can be off</span>` : ` <span class="warn-t">· PC on</span>`}</td><td>${av(i.crew, 20)}</td>
-      <td class="small ${itemCls(i.status)}">${esc(i.status.replace("_", " "))}${i.message ? `<div class="tiny sub">${esc(i.message.slice(0, 80))}</div>` : ""}</td>
+      <td class="small ${itemCls(i.status)}">${esc(i.status.replace("_", " "))}${i.message ? `<div class="tiny sub" style="max-width:260px;white-space:normal">${esc(i.message.slice(0, 420))}</div>` : ""}${i.link ? `<div class="tiny" style="max-width:260px;word-break:break-all"><a href="${esc(i.link)}" target="_blank" rel="noopener">${esc(i.link.slice(0, 60))}</a></div>` : ""}</td>
       <td>${["draft", "waiting"].includes(i.status) ? `<button class="btn sm" data-skip="${i.id}">Skip</button>` : ["failed", "needs_you"].includes(i.status) ? `<button class="btn sm" data-retry="${i.id}">Retry</button>` : ""}</td></tr>`).join("")}</tbody>`
       : `<tbody><tr><td class="empty">Nothing planned. Approve clips, then Rebuild plan.</td></tr></tbody>`;
     $("[data-tom]", el).innerHTML = rows(s.tomorrow);

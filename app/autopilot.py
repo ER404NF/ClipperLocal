@@ -10,7 +10,7 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import browser_ctl, channels, config, db, network, pipeline, team
+from . import postlinks, browser_ctl, channels, config, db, network, pipeline, team
 
 _started = False
 _exec_lock = threading.Lock()
@@ -114,27 +114,45 @@ def _run_item(item: dict, schedule_for: str | None = None):
         db.q("UPDATE plan_items SET status='waiting', message=? WHERE id=?", (f"held: {why}", item["id"]))
         return
     caption, title = _caption(cfg, c), c["title"]
-    try:
-        if item["method"] == "api":
-            pipeline.post(c["id"], key)
-            fresh = json.loads(db.one("SELECT posts FROM clips WHERE id=?", (c["id"],))["posts"])
-            res = {"ok": fresh.get(key, {}).get("ok"), "error": fresh.get(key, {}).get("msg")}
-        elif item["method"] == "phone":
-            from . import android
-            ch = channels.get(key, cfg) or {}
-            res = android.post_reel(browser_ctl.clip_file(c["id"], "reels"), caption, ch.get("name", key), None, who)
-        else:
-            res = browser_ctl.post(key, c["id"], caption, title, schedule_for, who)
-    except Exception as e:
-        res = {"ok": False, "error": str(e)}
-    if res.get("ok"):
+    dry = bool(cfg["autopilot"].get("dry_run"))
+    res: dict = {}
+    for attempt in (1, 2):
+        try:
+            if item["method"] == "api":
+                if dry:
+                    res = {"ok": True, "dry_run": True, "result": "Dry run: would upload through the official API."}
+                else:
+                    pipeline.post(c["id"], key)
+                    fresh = json.loads(db.one("SELECT posts FROM clips WHERE id=?", (c["id"],))["posts"])
+                    res = {"ok": fresh.get(key, {}).get("ok"), "error": fresh.get(key, {}).get("msg")}
+            elif item["method"] == "phone":
+                from . import android
+                ch = channels.get(key, cfg) or {}
+                res = android.post_reel(browser_ctl.clip_file(c["id"], "reels"), caption, ch.get("name", key), None, who, dry_run=dry)
+            else:
+                res = browser_ctl.post(key, c["id"], caption, title, schedule_for, who, dry_run=dry)
+        except Exception as e:
+            res = {"ok": False, "error": str(e)}
+        if (res.get("ok") or res.get("needs_human") or attempt == 2 or browser_ctl.PAUSED.is_set()
+                or not postlinks.is_transient(res.get("error", ""))):
+            break
+        db.log(f"tab:{key}", who, title, "Trying once more in 20 seconds", "retry")
+        time.sleep(20)
+    now_ = time.time()
+    if res.get("ok") and res.get("dry_run"):
+        db.q("UPDATE plan_items SET status='dry_run', message=?, updated_at=? WHERE id=?", ((res.get("result") or "dry run")[:400], now_, item["id"]))
+    elif res.get("ok"):
         status = "scheduled" if schedule_for else "posted"
-        db.q("UPDATE plan_items SET status=?, message=?, updated_at=? WHERE id=?", (status, res.get("result", "")[:300], time.time(), item["id"]))
-        pipeline.mark_posted(c["id"], key, f"{status} by {who}")
-    elif res.get("needs_human"):
-        db.q("UPDATE plan_items SET status='needs_you', message=? WHERE id=?", (res["needs_human"][:300], item["id"]))
+        link = res.get("link", "")
+        db.q("UPDATE plan_items SET status=?, message=?, link=?, updated_at=? WHERE id=?",
+             (status, (res.get("result") or "")[:300], link, now_, item["id"]))
+        pipeline.mark_posted(c["id"], key, link, proof=res.get("proof", ""), by=who, note=f"{status} by {who}", scheduled=bool(schedule_for))
     else:
-        db.q("UPDATE plan_items SET status='failed', message=? WHERE id=?", ((res.get("error") or "failed")[:300], item["id"]))
+        reason = res.get("needs_human") or res.get("error") or "failed"
+        todo = postlinks.advice(reason, key, item["method"])
+        status = "needs_you" if res.get("needs_human") else "failed"
+        db.q("UPDATE plan_items SET status=?, message=?, updated_at=? WHERE id=?", (status, f"{reason[:200]} | What to do: {todo}", now_, item["id"]))
+        team.post("clipper_b" if "B" in who else "clipper_a", f"I couldn't post #{c['id']} to {key}: {reason[:200]}\nWhat to do: {todo}", room="production")
 
 
 def _schedule_natively(day: str):

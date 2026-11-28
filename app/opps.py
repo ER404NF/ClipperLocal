@@ -51,7 +51,8 @@ def public(o: dict) -> dict:
             "currency": o["currency"], "platforms": _jl(o["platforms"], []), "info": _jl(o["info"], {}),
             "evidence": _jl(o["evidence"], []), "confidence": o["confidence"], "playbook": _jl(o["playbook"], {}),
             "status": o["status"], "notes": o["notes"], "found_at": o["found_at"], "updated_at": o["updated_at"],
-            "studied": bool(o["studied_at"])}
+            "studied": bool(o["studied_at"]),
+            "submissions": db.rows("SELECT * FROM submissions WHERE opp_id=? ORDER BY id DESC LIMIT 30", (o["id"],))}
 
 
 def listing(status: str | None = None, ids: list[int] | None = None) -> list[dict]:
@@ -433,6 +434,56 @@ def update_fields(oid: int, streamer: str | None = None, credit_line: str | None
         sets["notes"] = notes
     db._set("opportunities", oid, sets)
     return get(oid)
+
+
+# ------------------------------------------------------------------ posted clips -> links to submit
+def _opp_for_clip(cid: int) -> dict | None:
+    c = db.one("SELECT source_id FROM clips WHERE id=?", (cid,))
+    if not c or not c["source_id"]:
+        return None
+    src = db.one("SELECT streamer FROM sources WHERE id=?", (c["source_id"],))
+    if not src or not src["streamer"]:
+        return None
+    return db.one("SELECT * FROM opportunities WHERE lower(streamer)=? AND status IN ('applied','active','submitted') "
+                  "ORDER BY updated_at DESC", (src["streamer"].lower(),))
+
+
+def on_posted(cid: int, key: str, link: str = "") -> int | None:
+    """A clip for a campaign went live: remember the link and remind the operator how to submit it."""
+    row = _opp_for_clip(cid)
+    if not row:
+        return None
+    dup = db.one("SELECT id FROM submissions WHERE opp_id=? AND clip_id=? AND channel=?", (row["id"], cid, key))
+    if dup:
+        if link:
+            db.q("UPDATE submissions SET link=? WHERE id=?", (link, dup["id"]))
+        return dup["id"]
+    sid = db.q("INSERT INTO submissions(opp_id,clip_id,channel,link,created_at) VALUES(?,?,?,?,?)", (row["id"], cid, key, link, time.time())).lastrowid
+    o = public(row)
+    steps = o["playbook"].get("how_to_submit") or []
+    text = (f"Clip #{cid} is live on {key}" + (f": {link}" if link else ". I couldn't read its link: open the post and copy its address.") +
+            f"\n\nSubmit it to **{o['title']}**: " + (" -> ".join(steps) if steps else "the pages didn't explain how to submit. Check the campaign page or its Discord."))
+    _say(text, {"opportunities": [row["id"]]})
+    return sid
+
+
+def set_submission(sid: int, status: str | None = None, link: str | None = None) -> dict:
+    row = db.one("SELECT * FROM submissions WHERE id=?", (sid,))
+    if not row:
+        raise ValueError("no such submission")
+    if status not in (None, "to_submit", "submitted"):
+        raise ValueError("status must be to_submit or submitted")
+    sets = {}
+    if status:
+        sets["status"] = status
+    if link is not None:
+        sets["link"] = link.strip()[:500]
+    db._set("submissions", sid, sets)
+    if status == "submitted":
+        opp = db.one("SELECT status FROM opportunities WHERE id=?", (row["opp_id"],))
+        if opp and opp["status"] in ("applied", "active"):
+            set_status(row["opp_id"], "submitted")
+    return db.one("SELECT * FROM submissions WHERE id=?", (sid,))
 
 
 # ------------------------------------------------------------------ the daily search

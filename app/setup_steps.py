@@ -322,6 +322,92 @@ def step_models():
     _pull(config.load()["team"]["model"])
 
 
+NODE_DIR = TOOLS / "node"
+REMOTION_DIR = ROOT / "remotion"
+
+
+def node_exe() -> str | None:
+    own = NODE_DIR / ("node.exe" if WINDOWS else "bin/node")
+    return str(own) if own.exists() else shutil.which("node")
+
+
+def _node_url() -> str:
+    r = requests.get("https://nodejs.org/dist/index.json", headers=UA, timeout=30)
+    r.raise_for_status()
+    for v in r.json():
+        if v.get("lts") and "win-x64-zip" in (v.get("files") or []):
+            return f"https://nodejs.org/dist/{v['version']}/node-{v['version']}-win-x64.zip"
+    raise StepFailed("Couldn't find a Node.js download on nodejs.org.")
+
+
+def step_node():
+    """Portable Node.js (for the optional Remotion video engine). No installer, no admin, nothing system-wide."""
+    if node_exe():
+        return say(f"  Node.js: found at {node_exe()}")
+    if not WINDOWS:
+        raise StepFailed("Install Node.js from nodejs.org, then try again.")
+    say("  Node.js: downloading (about 30 MB)")
+    z = DL / "node.zip"
+    download(_node_url(), z, "Node.js")
+    unzip_into(z, NODE_DIR)
+    z.unlink(missing_ok=True)
+    if not node_exe():
+        raise StepFailed("The Node.js download didn't contain node.exe.")
+    say("  Node.js: ready")
+
+
+def _run(cmd: list[str], cwd: Path, what: str, timeout: int = 1800) -> str:
+    node = node_exe()
+    env = {**os.environ, "PATH": str(Path(node).parent) + os.pathsep + os.environ.get("PATH", "")} if node else None
+    try:
+        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise StepFailed(f"{what} took too long.")
+    if p.returncode != 0:
+        raise StepFailed(f"{what} failed: {(p.stderr or p.stdout).strip()[-300:]}")
+    return p.stdout
+
+
+def _npm(args: list[str]) -> list[str]:
+    node = node_exe()
+    cli = Path(node).parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    if cli.exists():
+        return [node, str(cli), *args]
+    npm = shutil.which("npm")
+    if not npm:
+        raise StepFailed("npm (comes with Node.js) wasn't found.")
+    return [npm, *args]
+
+
+def remotion_ready() -> bool:
+    return (REMOTION_DIR / "node_modules" / "@remotion" / "cli" / "package.json").exists() and bool(node_exe())
+
+
+def step_remotion():
+    """Install Remotion into remotion/ and download its headless browser (about 500 MB in total)."""
+    if remotion_ready():
+        return say("  Remotion: already installed")
+    if not node_exe():
+        raise StepFailed("Node.js is missing. Install it first.")
+    say("  Remotion: looking up the newest version")
+    out = _run(_npm(["view", "remotion@4", "version", "--json"]), REMOTION_DIR, "Looking up Remotion")
+    try:
+        v = json.loads(out)
+        v = v[-1] if isinstance(v, list) else v
+    except Exception:
+        raise StepFailed("Couldn't read the Remotion version from npm.")
+    say(f"  Remotion {v}: installing packages (a few minutes)")
+    _run(_npm(["install", "--save-exact", "--no-audit", "--no-fund", f"remotion@{v}", f"@remotion/cli@{v}", "react@18.3.1", "react-dom@18.3.1"]),
+         REMOTION_DIR, "Installing Remotion")
+    cli = REMOTION_DIR / "node_modules" / "@remotion" / "cli"
+    meta = json.loads((cli / "package.json").read_text(encoding="utf-8"))
+    bin_ = meta.get("bin")
+    rel = bin_ if isinstance(bin_, str) else (bin_ or {}).get("remotion", "remotion-cli.js")
+    say("  Remotion: downloading its browser (about 150 MB)")
+    _run([node_exe(), str(cli / rel), "browser", "ensure"], REMOTION_DIR, "Downloading the Remotion browser")
+    say("  Remotion: ready")
+
+
 def whisper_ready(size: str) -> bool:
     """Is the captions model already on this PC (no download)?"""
     try:

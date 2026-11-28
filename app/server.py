@@ -136,6 +136,19 @@ def opps_status(oid: int, b: OppStatus):
         raise HTTPException(400, str(e))
 
 
+class SubEdit(BaseModel):
+    status: str | None = None
+    link: str | None = None
+
+
+@app.post("/api/opps/submissions/{sid}")
+def opps_submission(sid: int, b: SubEdit):
+    try:
+        return opps.set_submission(sid, b.status, b.link)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/opps/{oid}/study")
 def opps_study(oid: int):
     if not opps.get(oid):
@@ -168,7 +181,7 @@ SETTABLE = {("clipping", "monetization_mode"), ("clipping", "clips_per_source"),
             ("research", "brave_key"), ("browser", "use_vision"), ("browser", "mode"), ("ui", "accent"),
             ("autopilot", "enabled"), ("autopilot", "timezone"), ("autopilot", "window_start"), ("autopilot", "window_end"),
             ("autopilot", "max_per_account_per_day"), ("autopilot", "require_italy_box"), ("autopilot", "min_score"),
-            ("autopilot", "gap_minutes"), ("scout", "enabled"), ("scout", "time"), ("scout", "focus"), ("scout", "sites"),
+            ("autopilot", "gap_minutes"), ("autopilot", "dry_run"), ("render", "engine"), ("scout", "enabled"), ("scout", "time"), ("scout", "focus"), ("scout", "sites"),
             ("scout", "max_pages")}
 
 

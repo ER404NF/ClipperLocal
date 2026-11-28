@@ -157,8 +157,23 @@ def _type(text: str):
             shell(f"input text \"{esc}\"")
 
 
+FINAL_BUTTON = re.compile(r"^\s*(post|share|publish|share now)\s*$", re.I)
+
+
+def _proof() -> str:
+    """Keep the last phone screenshot as proof of what the screen showed at the end."""
+    try:
+        d = config.DATA / "proofs"
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / f"phone_{int(time.time())}.png"
+        f.write_bytes(screenshot().read_bytes())
+        return str(f)
+    except Exception:
+        return ""
+
+
 def run_task(goal: str, files: list[str] | None = None, who: str = "Clipper B", hints: str = "",
-             open_edits: bool = True, max_steps: int = 35) -> dict:
+             open_edits: bool = True, max_steps: int = 35, dry_run: bool = False) -> dict:
     from .browser_ctl import PAUSED
     files = files or []
     if not _lock.acquire(timeout=5):
@@ -200,9 +215,15 @@ def run_task(goal: str, files: list[str] | None = None, who: str = "Clipper B", 
             el = next((e for e in els if e["id"] == act.get("id")), None)
             desc = f"{a} {el['label'] if el else ''} {act.get('text', '')}".strip()
             try:
+                if dry_run and a == "click" and el and FINAL_BUTTON.match(el["label"] or ""):
+                    db.log(place, who, goal, f"Dry run: stopped before '{el['label']}'", "done")
+                    return {"ok": True, "dry_run": True, "proof": _proof(), "steps": step + 1,
+                            "result": f"Dry run: the video is set up in Edits. Stopped before pressing '{el['label']}'."}
                 if a == "done":
                     db.log(place, who, goal, act.get("result", "Done"), "done")
-                    return {"ok": True, "result": act.get("result", ""), "steps": step + 1}
+                    from . import postlinks
+                    return {"ok": True, "result": act.get("result", ""), "steps": step + 1, "proof": _proof(),
+                            "link": postlinks.find_link("instagram", act.get("result", ""))}
                 if a in ("fail", "ask"):
                     db.log(place, who, goal, act.get("result", ""), "waiting" if a == "ask" else "failed")
                     return {"ok": False, ("needs_human" if a == "ask" else "error"): act.get("result", "")}
@@ -237,7 +258,10 @@ def run_task(goal: str, files: list[str] | None = None, who: str = "Clipper B", 
         _lock.release()
 
 
-def post_reel(clip_file: str, caption: str, account: str, sound: str | None, who: str) -> dict:
+def post_reel(clip_file: str, caption: str, account: str, sound: str | None, who: str, dry_run: bool = False) -> dict:
+    dry_run = dry_run or bool((config.load().get("autopilot") or {}).get("dry_run"))
     goal = (f"Post the newest video in the gallery as an Instagram Reel on the account '{account}' using Edits. "
             + (f"Add the sound '{sound}' at low volume. " if sound else "") + f"Caption: {caption!r}")
-    return run_task(goal, [clip_file], who=who)
+    if dry_run:
+        goal += " DRY RUN: do everything except pressing the final Share/Post button, then say it is ready."
+    return run_task(goal, [clip_file], who=who, dry_run=dry_run)

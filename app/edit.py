@@ -145,6 +145,14 @@ def render(cfg, source: Path, start: float, end: float, out_dir: Path, hook: str
     if layout == "split" and not filler:
         layout = "blur"  # no filler footage yet: fall back
     out_dir.mkdir(parents=True, exist_ok=True)
+    if r.get("engine") == "remotion":  # optional animated engine; any problem falls back to ffmpeg below
+        try:
+            from . import remotion_engine
+            if remotion_engine.ready():
+                return remotion_engine.render(cfg, source, start, end, out_dir, hook, words, credit, layout, platform, out_name, filler)
+        except Exception as e:  # noqa: BLE001
+            from . import db
+            db.log("edit", "Editor", out_name, f"Remotion didn't work, used ffmpeg instead: {str(e)[:160]}", "retry")
     length = end - start
     footer = " | ".join(x for x in (credit, r.get("watermark", "")) if x)
     write_ass(out_dir / "subs.ass", length, hook, words, start, footer, layout, r.get("captions", True), platform)

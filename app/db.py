@@ -71,6 +71,11 @@ CREATE TABLE IF NOT EXISTS stats (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   channel TEXT, metric TEXT, value REAL, goal REAL, created_at REAL
 );
+CREATE TABLE IF NOT EXISTS submissions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  opp_id INTEGER, clip_id INTEGER, channel TEXT DEFAULT '', link TEXT DEFAULT '',
+  status TEXT DEFAULT 'to_submit', created_at REAL
+);
 CREATE TABLE IF NOT EXISTS opportunities (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   url TEXT UNIQUE, site TEXT DEFAULT '', title TEXT DEFAULT '', streamer TEXT DEFAULT '', credit_line TEXT DEFAULT '',

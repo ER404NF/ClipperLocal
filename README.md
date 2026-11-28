@@ -129,6 +129,21 @@ the chat: *"Today I found this campaign on this site. Here is how to apply."*
 - **Monetization** tracks campaign views and platform progress (TikTok 10K followers / 100K views in 30d;
   YouTube 1,000 subs + 10M Shorts views in 90d).
 
+## Posting, proof and practice runs
+- **Links and proof.** After every post the crew reads the post's link and keeps a screenshot as proof (in `data/proofs/`).
+  The link shows on the Autopilot page. If a site doesn't show the link (for example Instagram's Edits app), the Agent
+  asks you to copy it from the post.
+- **Campaign reminder.** When a clip for one of your campaigns goes live, the Agent posts the link in the chat with the
+  campaign's own submit steps. The **Campaigns** page lists "Posted clips" with **Copy link** and **I submitted this**.
+- **When something fails** you get the reason and what to do, in plain words ("Open the tiktok:main tab, finish the post by
+  hand, then press Mark posted"). Browser and phone posts that fail for a temporary reason are tried once more.
+- **Practice mode (dry run)** in Settings → Autopilot: the crew does everything except press the final Post / Share /
+  Publish button and stops there, so you can watch a real run without publishing anything.
+- **Animated edits (optional).** The built-in ffmpeg edits do layouts, captions, hooks and credits. **Setup check → Animated
+  edits (Remotion)** can also install Node.js, Remotion and its browser (about 600 MB) for animated hooks, pop-in word
+  captions and a progress bar; switch it on in Settings → Video engine. If Remotion fails, the edit is made with ffmpeg.
+  Remotion is free for individuals and teams up to 3 people; larger companies need a license (remotion.dev/license).
+
 ## Safety rules built in
 - No posting if the Italy box is offline or the traffic isn't coming out in the expected country.
 - Limits on posts per account per day and minutes between posts. Posting only happens inside the window.
@@ -148,6 +163,9 @@ the chat: *"Today I found this campaign on this site. Here is how to apply."*
   - campaign scouting on the real web: the page reading and the AI's extraction were tested on sample pages with a local
     8B model (correct, and every quote verified), but real campaign sites (e.g. Whop) may need their listing address
     added in the search settings, and reading ten pages takes several minutes on a laptop GPU
+  - the Remotion engine: the composition, the CLI call and the ffmpeg fallback are written and tested with stand-ins, but a
+    real Remotion render has not been run yet (it needs the 600 MB download)
+  - reading post links and the dry-run stop on the real TikTok, YouTube and Instagram/Edits screens
   - the real TikTok, YouTube and Instagram/Edits screens. These sites change, so expect to tune `app/playbooks.py`.
   - Whisper captions and the Italy box
 - Expect a first week of supervision: watch the crew post a few times before trusting autopilot.

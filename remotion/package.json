@@ -1,0 +1,9 @@
+{
+  "name": "clipperlocal-edits",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Optional animated edit engine for ClipperLocal (Remotion). Dependencies are installed by the app's Setup check, not committed.",
+  "scripts": {
+    "preview": "remotion studio src/index.ts"
+  }
+}

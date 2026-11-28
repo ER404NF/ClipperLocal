@@ -1,5 +1,6 @@
 """Background worker: download -> transcribe -> find moments -> render. Plus posting."""
 import json
+import time
 import queue
 import re
 import shutil
@@ -239,8 +240,17 @@ def handoff(cid: int, key: str) -> dict:
             "edits_tip": platform == "instagram"}
 
 
-def mark_posted(cid: int, key: str, link: str = ""):
-    _record(cid, key, {"ok": True, "msg": link or "posted by hand"})
+def mark_posted(cid: int, key: str, link: str = "", proof: str = "", by: str = "", note: str = "", scheduled: bool = False):
+    """A clip went live (or was scheduled). link = the post's address when known; proof = a screenshot file."""
+    real = link if link.startswith("http") else ""
+    _record(cid, key, {"ok": True, "msg": link or note or "posted by hand", "link": real, "proof": proof, "by": by,
+                       "scheduled": scheduled, "at": time.time()})
+    if not scheduled:
+        try:  # campaigns: remind the operator to submit this link
+            from . import opps
+            opps.on_posted(cid, key, real)
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------- pipeline board

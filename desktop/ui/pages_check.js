@@ -62,7 +62,7 @@ export const setup = {
 
   // what "Fix everything" does: the automatic fixes (not the optional update, and not picking a model the user already has)
   bulkList(items) {
-    return items.filter((i) => !i.ok && i.fix && i.id !== "update" && (i.fix.kind === "auto" || (i.fix.kind === "model" && !i.fix.installed.length)))
+    return items.filter((i) => !i.ok && i.fix && i.group !== "optional" && (i.fix.kind === "auto" || (i.fix.kind === "model" && !i.fix.installed.length)))
       .map((i) => i.fix.kind === "model"
         ? { action: "model", arg: i.fix.recommended.name, label: i.label, what: i.fix.what, size_mb: i.fix.size_mb }
         : { action: i.fix.action, label: i.label, what: i.fix.what, size_mb: i.fix.size_mb, admin: i.fix.admin });

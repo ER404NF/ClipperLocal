@@ -18,3 +18,7 @@ dist/
 italy-box/proxy/target/
 .serena/
 .claude/
+remotion/node_modules/
+remotion/public/job_*/
+remotion/package-lock.json
+remotion/out/
