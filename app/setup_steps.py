@@ -397,7 +397,7 @@ def step_remotion():
     except Exception:
         raise StepFailed("Couldn't read the Remotion version from npm.")
     say(f"  Remotion {v}: installing packages (a few minutes)")
-    _run(_npm(["install", "--save-exact", "--no-audit", "--no-fund", f"remotion@{v}", f"@remotion/cli@{v}", "react@18.3.1", "react-dom@18.3.1"]),
+    _run(_npm(["install", "--no-save", "--no-audit", "--no-fund", f"remotion@{v}", f"@remotion/cli@{v}", f"@remotion/media@{v}", "react@18.3.1", "react-dom@18.3.1"]),
          REMOTION_DIR, "Installing Remotion")
     cli = REMOTION_DIR / "node_modules" / "@remotion" / "cli"
     meta = json.loads((cli / "package.json").read_text(encoding="utf-8"))

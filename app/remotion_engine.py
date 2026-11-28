@@ -99,6 +99,16 @@ def build_props(cfg: dict, source_rel: str, src_size: tuple[int, int], start: fl
             "filler": filler_rel, "facecam": {k: float(fc.get(k, d)) for k, d in (("x", 0), ("y", 0), ("w", .25), ("h", .28))}, "progress": True}
 
 
+def _cache_bytes() -> int:
+    """Frame cache for OffthreadVideo: a quarter of the RAM, between 512 MB and 3 GB (too small and Remotion fails with 'No frame found')."""
+    try:
+        from . import setup_steps
+        ram_gb = setup_steps._hardware()[1]
+    except Exception:
+        ram_gb = 8.0
+    return int(max(0.5, min(3.0, ram_gb / 4)) * 1024 ** 3)
+
+
 def render(cfg: dict, source: Path, start: float, end: float, out_dir: Path, hook: str, words: list[dict], credit: str,
            layout: str, platform: str | None, out_name: str, filler: Path | None = None) -> Path:
     if not ready():
@@ -125,13 +135,15 @@ def render(cfg: dict, source: Path, start: float, end: float, out_dir: Path, hoo
         props_file = jobdir / "props.json"
         props_file.write_text(json.dumps(props), encoding="utf-8")
         cmd = [node_exe(), str(cli_js()), "render", "src/index.ts", "Clip", str(out.resolve()), f"--props={props_file.resolve()}",
-               f"--public-dir={(PROJECT / 'public').resolve()}", "--codec=h264", "--crf=20", "--log=error", "--overwrite"]
+               f"--public-dir={(PROJECT / 'public').resolve()}", "--codec=h264", "--crf=20", "--log=error", "--overwrite", f"--offthreadvideo-cache-size-in-bytes={_cache_bytes()}"]
         env = {**os.environ, "PATH": str(Path(node_exe()).parent) + os.pathsep + os.environ.get("PATH", "")}
         with _lock:
             t0 = time.time()
             r = subprocess.run(cmd, cwd=PROJECT, env=env, capture_output=True, text=True, timeout=20 * 60)
         if r.returncode != 0 or not out.exists():
-            raise RuntimeError(f"Remotion render failed after {time.time() - t0:.0f}s: {(r.stderr or r.stdout)[-600:]}")
+            msg = (r.stderr or r.stdout or "").strip()
+            msg = msg if len(msg) < 1200 else msg[:600] + " ... " + msg[-500:]
+            raise RuntimeError(f"Remotion render failed after {time.time() - t0:.0f}s: {msg}")
         return out
     finally:
         shutil.rmtree(jobdir, ignore_errors=True)
