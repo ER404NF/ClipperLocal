@@ -19,6 +19,8 @@ import re
 from . import agent_browser, channels, config, db, network, pipeline, playbooks, postlinks, uiagent
 
 TAB_BASE_PORT = 9301
+# Stops WebRTC from revealing the real (Turkish) IP around the proxy: only proxied traffic is allowed.
+WEBRTC_ARGS = ("--force-webrtc-ip-handling-policy=disable_non_proxied_udp",)
 _locks: dict[str, threading.Lock] = {}
 _stop: set[str] = set()          # tabs the operator took over
 PAUSED = threading.Event()       # global "Pause everything"
@@ -154,8 +156,9 @@ class Session:
             kw["executable_path"] = exe
         if t["proxy"]:
             kw["proxy"] = {"server": t["proxy"]}
+        kw["args"] = list(WEBRTC_ARGS)
         if sys.platform.startswith("linux") and hasattr(os, "geteuid") and os.geteuid() == 0:
-            kw["args"] = ["--no-sandbox"]
+            kw["args"].append("--no-sandbox")
         self.ctx = self.pw.chromium.launch_persistent_context(t["profile"] + "_standalone", **kw)
         self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
         return self

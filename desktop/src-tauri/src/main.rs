@@ -223,7 +223,7 @@ fn ensure_tab(app: &tauri::AppHandle, tab: &Tab) -> Result<String, String> {
     {
         // Own DevTools port (127.0.0.1 only) so the crew can work in this exact tab, plus the account's proxy.
         let mut args = format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={}",
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={} --force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             tab.cdp_port
         );
         if !tab.proxy.is_empty() {
