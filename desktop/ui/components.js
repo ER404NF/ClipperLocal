@@ -1,6 +1,6 @@
 // Chat room used by the Agent and Production crew pages.
 import { bindOpp, hydrateOpps } from "./pages_campaigns.js";
-import { $, $$, API, ICON, api, av, closeModal, esc, guard, md, modal, post, state, toast } from "./core.js";
+import { $, $$, API, ICON, api, av, clearDrafts, esc, guard, keepDrafts, md, post, saveDraft, toast } from "./core.js";
 
 export function chatRoom(el, room, { placeholder = "Message…", suggestions = [], onCard } = {}) {
   el.innerHTML = `<div class="chatwrap">
@@ -8,11 +8,13 @@ export function chatRoom(el, room, { placeholder = "Message…", suggestions = [
       <div class="composer"><div class="composer-in">
         <div class="row" data-sugg style="margin-bottom:8px"></div>
         <form class="box" data-form><label class="sr" for="in-${room}">Message</label>
-          <textarea id="in-${room}" rows="1" placeholder="${esc(placeholder)}"></textarea>
+          <textarea id="in-${room}" data-draft="chat:${room}" rows="1" placeholder="${esc(placeholder)}"></textarea>
+          <button type="button" class="btn danger sm hidden" data-stop title="Stop (Esc)">${ICON.stop} Stop</button>
           <button class="sendbtn" aria-label="Send">${ICON.send}</button></form>
       </div></div></div>`;
   const box = $("[data-msgs]", el), input = $("textarea", el);
-  let last = 0, waiting = false, timer;
+  const stopBtn = $("[data-stop]", el);
+  let last = 0, working = false, timer, loading = Promise.resolve();
 
   const renderRow = (r) => {
     const d = r.data || {};
@@ -35,7 +37,18 @@ export function chatRoom(el, room, { placeholder = "Message…", suggestions = [
     return html;
   };
 
-  async function load(full = false) {
+  // one load at a time, so two of them can't add the same message twice
+  function load(full = false) { return (loading = loading.catch(() => {}).then(() => refreshRoom(full))); }
+
+  function showWorking(on) {
+    working = on;
+    stopBtn.classList.toggle("hidden", !on);
+    $("[data-typing]", box)?.remove();
+    if (on) box.insertAdjacentHTML("beforeend", `<div class="typing" data-typing>Working on it…</div>`);
+  }
+
+  async function refreshRoom(full) {
+    const st = await api(`/api/chat/state?room=${room}`);  // asked first: when it says "done", the answer is already saved
     const rows = await api(`/api/chat?room=${room}&after=${full ? 0 : last}`);
     if (full) { box.innerHTML = ""; last = 0; }
     const atBottom = el.querySelector(".msgs").scrollHeight - el.querySelector(".msgs").scrollTop - el.querySelector(".msgs").clientHeight < 120;
@@ -45,21 +58,35 @@ export function chatRoom(el, room, { placeholder = "Message…", suggestions = [
       box.insertAdjacentHTML("beforeend", renderRow(r));
       last = r.id;
       if ((r.data || {}).opportunities) hydrateOpps(box);
-      if (r.role === "assistant" && r.content && !(r.data || {}).tool_calls) waiting = false;
     }
-    if (waiting) box.insertAdjacentHTML("beforeend", `<div class="typing" data-typing>Working on it…</div>`);
+    showWorking(st.working);
     if (rows.length || full) { const m = el.querySelector(".msgs"); if (atBottom || full) m.scrollTop = m.scrollHeight; }
     $("[data-sugg]", el).innerHTML = last ? "" : suggestions.map((s) => `<button class="chip" type="button">${esc(s)}</button>`).join("");
     $$("[data-sugg] .chip", el).forEach((b) => (b.onclick = () => send(b.textContent)));
   }
   async function send(text) {
     text = (text || "").trim(); if (!text) return;
-    input.value = ""; waiting = true;
-    await guard(() => post("/api/chat", { room, text }));
+    const typed = input.value.trim() === text;  // a suggestion chip leaves what you were typing alone
+    if (typed) { clearDrafts(input); input.style.height = "auto"; }
+    showWorking(true);
+    const sent = await guard(() => post("/api/chat", { room, text }));
+    if (!sent && typed && !input.value) { input.value = text; saveDraft(input); }
     await load();
   }
+  async function stop() {
+    stopBtn.disabled = true;
+    const r = await guard(() => post(`/api/chat/stop?room=${room}`));
+    stopBtn.disabled = false;
+    if (r) toast(r.stopped ? "Stopped. Type your correction." : "Nothing was running.");
+    await load();
+    input.focus();
+  }
+  stopBtn.onclick = stop;
   $("[data-form]", el).onsubmit = (e) => { e.preventDefault(); send(input.value); };
-  input.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input.value); } };
+  input.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input.value); }
+    if (e.key === "Escape" && working) { e.preventDefault(); stop(); }
+  };
   input.oninput = () => { input.style.height = "auto"; input.style.height = Math.min(160, input.scrollHeight) + "px"; };
 
   bindOpp(el, () => hydrateOpps(el));
@@ -74,6 +101,7 @@ export function chatRoom(el, room, { placeholder = "Message…", suggestions = [
     }
   });
 
+  keepDrafts(el);
   load(true);
   timer = setInterval(() => el.isConnected ? load().catch(() => {}) : clearInterval(timer), 1800);
   return { send, reload: () => load(true) };

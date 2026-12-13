@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import brain, config, db, discover, pipeline, team, transcribe
+from . import brain, config, db, discover, pipeline, stop, team, transcribe
 from .edit import render
 
 A, B = "clipper_a", "clipper_b"
@@ -39,37 +39,50 @@ def hunt(request: str = "", streamers: list[str] | None = None, per_streamer: in
         return
     try:
         cfg = config.load()
-        names = [s.lower() for s in (streamers or [x.get("name") for x in cfg.get("streamers") or []]) if s]
+        names = [n for n in (config.clean_login(s) for s in (streamers or [x.get("name") for x in cfg.get("streamers") or []])) if n]
         if not names:
-            _say(A, "There are no streamers on the campaign list yet. Add them in config.yaml first.")
+            _say(A, "There are no streamers on the list yet. Add them on the Find videos page, then start the hunt again.")
             return
         split = {A: names[0::2], B: names[1::2] or names[:1]}
-        _say(A, f"Splitting the hunt: I take {', '.join(split[A])}. Clipper B takes {', '.join(split[B])}."
-             + (f" Brief: {request}" if request else ""))
+        plan = (f"We're both on {names[0]}." if len(names) == 1
+                else f"Splitting the hunt: I take {', '.join(split[A])}. Clipper B takes {', '.join(split[B])}.")
+        _say(A, plan + (f" Brief: {request}" if request else ""))
         try:
-            top = discover.top_clips(cfg)
+            found, notes = discover.streamer_clips(cfg, names)
         except Exception as e:
             _say(A, f"I can't search Twitch right now: {e}")
             return
+        have = {r["url"] for r in db.rows("SELECT url FROM sources WHERE status!='error'")}  # don't cut the same clip twice
         queued: dict[str, list[int]] = {A: [], B: []}
-        for role, mine in split.items():
-            picks = []
-            for s in mine:
-                picks += [c for c in top if c["streamer"].lower() == s][:per_streamer]
-            for c in picks:
-                sid = db.add_source(c["url"], "clip", c["streamer"].lower(), c["title"], {}, crew=NAMES[role])
-                pipeline.submit(pipeline.process_source, sid)
-                queued[role].append(sid)
-            _say(role, f"Found {len(picks)} top clips for {', '.join(mine)}. Downloading and cutting them now."
-                 if picks else f"Nothing strong from {', '.join(mine)} in the last 24h.")
-        all_ids = queued[A] + queued[B]
-        deadline = time.time() + wait_minutes * 60
-        while all_ids and time.time() < deadline:
-            left = db.one(f"SELECT COUNT(*) n FROM sources WHERE id IN ({','.join('?' * len(all_ids))}) "
-                          "AND status NOT IN ('done','error')", tuple(all_ids))["n"]
-            if not left:
-                break
-            time.sleep(5)
+        try:
+            for role, mine in split.items():
+                stop.check()
+                picks, empty = [], []
+                for s in mine:
+                    new = [c for c in found.get(s, []) if c["url"] not in have][:per_streamer]
+                    have.update(c["url"] for c in new)
+                    picks += new
+                    if not new:
+                        empty.append(notes.get(s) or f"I already have all of {s}'s recent clips.")
+                for c in picks:
+                    sid = db.add_source(c["url"], "clip", c["streamer"], c["title"], {}, crew=NAMES[role])
+                    pipeline.submit(pipeline.process_source, sid)
+                    queued[role].append(sid)
+                text = f"Found {len(picks)} clip{'' if len(picks) == 1 else 's'} for {', '.join(mine)}. Downloading and cutting them now." if picks else ""
+                _say(role, " ".join([text, *dict.fromkeys(empty)]).strip())
+            all_ids = queued[A] + queued[B]
+            deadline = time.time() + wait_minutes * 60
+            while all_ids and time.time() < deadline:
+                stop.check()
+                left = db.one(f"SELECT COUNT(*) n FROM sources WHERE id IN ({','.join('?' * len(all_ids))}) "
+                              "AND status NOT IN ('done','error')", tuple(all_ids))["n"]
+                if not left:
+                    break
+                time.sleep(1)
+        except stop.Stopped:
+            for sid in queued[A] + queued[B]:
+                pipeline.cancel(sid)
+            raise
         cross_review(all_ids)
     finally:
         _hunt_lock.release()
@@ -105,6 +118,7 @@ def cross_review(source_ids: list[int]):
     lessons = brain.context_for("hooks that worked review")
     results = {"keep": [], "fix": [], "drop": []}
     for c in clips:
+        stop.check()
         finder = c["found_by"] or "Clipper A"
         reviewer = OTHER.get(finder, "Clipper B")
         try:
@@ -175,11 +189,15 @@ def edit_one(clip_id: int, editor_role: str, layout: str | None = None, why: str
     variants = {}
     try:
         for platform in ("tiktok", "reels", "shorts"):
+            stop.check()
             variants[platform] = str(render(cfg, video, c["start"], c["end"], out_dir, c["hook"], words, credit,
                                             layout=layout, platform=platform, out_name=f"{platform}.mp4"))
         db.set_clip(clip_id, variants=json.dumps(variants), render_path=variants["tiktok"], status="edited")
         _say(editor_role, f"#{clip_id} edited: {layout} layout" + (f", {why}" if why else "") + ". TikTok, Reels and Shorts versions ready.",
              {"edited": clip_id})
+    except stop.Stopped:
+        db.set_clip(clip_id, status="ready")
+        raise
     except Exception as e:
         db.set_clip(clip_id, status="ready")
         _say(editor_role, f"Couldn't edit #{clip_id}: {str(e)[:200]}")
@@ -195,17 +213,22 @@ def edit_parallel(clip_ids: list[int]):
 
     def worker(role):
         while True:
+            stop.check()
             try:
                 cid = work.get_nowait()
             except queue.Empty:
                 return
             edit_one(cid, role)
 
-    ts = [threading.Thread(target=worker, args=(r,), daemon=True) for r in (A, B)]
+    ts = [threading.Thread(target=stop.bind(worker), args=(r,), daemon=True) for r in (A, B)]
     for t in ts:
         t.start()
     for t in ts:
         t.join()
+    if stop.requested():  # the ones nobody started go back to "needs review"
+        for cid in clip_ids:
+            db.q("UPDATE clips SET status='ready' WHERE id=? AND status='queued_edit'", (cid,))
+        return
     _say(A, "All edits done. Review them on the Edit & review page and tell us what to change.")
 
 

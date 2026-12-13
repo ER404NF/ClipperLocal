@@ -16,8 +16,8 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (autopilot, brain, browser_ctl, channels, config, crew, db, discover, health, llm, models, money, opps,
-               network, phone, pipeline, team, tools)
+from . import (autopilot, brain, browser_ctl, channels, config, crew, db, discover, health, llm, models, fury, money, opps,
+               network, phone, pipeline, stop, team, tools)
 
 app = FastAPI(title="ClipperLocal engine")
 TRUSTED_ORIGINS = {"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
@@ -56,11 +56,23 @@ def status():
             "layout": (cfg.get("render") or {}).get("layout", "blur"), "queue": pipeline.queue_size(),
             "channels": channels.all_channels(cfg), "streamers": [s.get("name") for s in cfg.get("streamers") or []],
             "campaigns": {"new": db.one("SELECT COUNT(*) n FROM opportunities WHERE status='found'")["n"]},
-            "setup": health.summary(), "version": health.current_version(),
+            "setup": health.summary(), "version": health.current_version(), "update": health.update_info(),
             "assets": str(config.ASSETS), "italy_box": network.status(cached=True),
             "autopilot": {"enabled": bool(cfg["autopilot"].get("enabled")), "paused": browser_ctl.PAUSED.is_set()},
             "accent": (cfg.get("ui") or {}).get("accent", "#2F7BFF"),
             "review_count": db.one("SELECT COUNT(*) n FROM clips WHERE status IN ('ready','edited')")["n"]}
+
+
+@app.post("/api/update")
+def update_now():
+    """Download the newest version, install it over this one and reopen the app."""
+    if not health.update_info()["available"]:
+        raise HTTPException(400, "There's no newer version to install.")
+    try:
+        health.start_fix([{"action": "update"}])
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ setup checklist + fixes
@@ -118,7 +130,7 @@ class ScoutReq(BaseModel):
 def opps_scout(r: ScoutReq):
     if opps._scout_lock.locked():
         raise HTTPException(409, "Already searching. Wait for it to finish.")
-    threading.Thread(target=opps.scout, args=(r.focus.strip(),), daemon=True).start()
+    stop.spawn("agent", opps.scout, r.focus.strip())
     return {"ok": True}
 
 
@@ -153,7 +165,7 @@ def opps_submission(sid: int, b: SubEdit):
 def opps_study(oid: int):
     if not opps.get(oid):
         raise HTTPException(404)
-    threading.Thread(target=opps.study, args=(oid,), daemon=True).start()
+    stop.spawn("agent", opps.study, oid)
     return {"ok": True}
 
 
@@ -236,6 +248,32 @@ def post_chat(m: Msg):
     return {"ok": True, "id": first}
 
 
+def _working(room: str) -> bool:
+    return stop.busy(room) or (room == "production" and pipeline.crew_busy())
+
+
+@app.get("/api/chat/state")
+def chat_state(room: str = "agent"):
+    if room not in team.TEAM_OF_ROOM:
+        raise HTTPException(400, "bad room")
+    return {"working": _working(room)}
+
+
+@app.post("/api/chat/stop")
+def stop_chat(room: str = "agent"):
+    """Interrupts whatever this room is doing, so the operator can correct it."""
+    if room not in team.TEAM_OF_ROOM:
+        raise HTTPException(400, "bad room")
+    if not _working(room):
+        return {"ok": True, "stopped": False}
+    stop.request(room)
+    videos = pipeline.stop_crew() if room == "production" else 0
+    team.wait_idle(room, 3)  # so the note below lands after the last thing the agent wrote
+    db.add_chat("event", "You pressed Stop" + (f" ({videos} video{'s' if videos != 1 else ''} stopped)" if videos else "")
+                + ". Send your correction.", room=room)
+    return {"ok": True, "stopped": True, "videos": videos}
+
+
 @app.delete("/api/chat")
 def clear_chat(room: str = "agent"):
     db.q("DELETE FROM chat WHERE room=?", (room,))
@@ -268,7 +306,7 @@ class Hunt(BaseModel):
 
 @app.post("/api/crew/hunt")
 def crew_hunt(h: Hunt):
-    threading.Thread(target=crew.hunt, args=(h.request, h.streamers), daemon=True).start()
+    stop.spawn("production", crew.hunt, h.request, h.streamers)
     return {"ok": True}
 
 
@@ -278,7 +316,7 @@ class Ids(BaseModel):
 
 @app.post("/api/crew/edit")
 def crew_edit(i: Ids):
-    threading.Thread(target=crew.edit_parallel, args=(i.clip_ids,), daemon=True).start()
+    stop.spawn("production", crew.edit_parallel, i.clip_ids)
     return {"ok": True}
 
 
@@ -291,29 +329,72 @@ class Feedback(BaseModel):
 @app.post("/api/crew/feedback")
 def crew_feedback(f: Feedback):
     if f.clip_id:
-        threading.Thread(target=crew.feedback, args=(f.clip_id, f.text), daemon=True).start()
+        stop.spawn("production", crew.feedback, f.clip_id, f.text)
     else:
         db.q("INSERT INTO feedback(target,text,created_at) VALUES(?,?,?)", (f.target, f.text, time.time()))
         team.say("production", f"Feedback{' on ' + f.target if f.target else ''}: {f.text}")
     return {"ok": True}
 
 
-# ------------------------------------------------------------------ discovery + sources
-@app.get("/api/discover/{what}")
-def find(what: str, streamer: str = ""):
+# ------------------------------------------------------------------ the streamer list
+class Streamer(BaseModel):
+    name: str
+    credit: str = ""
+    allowed: list[str] = []
+
+
+@app.get("/api/streamers")
+def list_streamers():
+    return [{"name": s["name"], "credit": s.get("credit") or "", "allowed": s.get("allowed") or db.PLATFORMS,
+             "campaign": s.get("campaign") or "", "origin": s.get("origin", "file")} for s in _cfg().get("streamers") or []]
+
+
+@app.post("/api/streamers")
+def add_streamer(s: Streamer):
+    name = config.clean_login(s.name)
+    if not name:
+        raise HTTPException(400, "Type the streamer's Twitch name or channel link.")
     cfg = _cfg()
     try:
-        return {"live": discover.live_streams, "clips": discover.top_clips}[what](cfg) if what != "vods" \
-            else discover.recent_vods(cfg, streamer)
-    except KeyError:
+        exists = bool(discover.user(cfg, name))
+    except Exception:
+        exists = None  # Twitch not connected or unreachable: take the operator's word
+    if exists is False:
+        raise HTTPException(400, f"Twitch has no channel called '{name}'. Check the spelling.")
+    db.save_streamer(name, s.credit.strip() or f"twitch.tv/{name}", s.allowed)
+    return {"ok": True, "name": name}
+
+
+@app.delete("/api/streamers/{name}")
+def remove_streamer(name: str):
+    name = config.clean_login(name)
+    entry = config.streamer(_cfg(), name)
+    if entry and entry.get("origin") == "campaign":
+        raise HTTPException(400, "This one comes from a campaign. Close that campaign on the Campaigns page instead.")
+    db.delete_streamer(name)
+    left = config.streamer(_cfg(), name)
+    if left:
+        raise HTTPException(400, f"{name} is also written in config.yaml. Remove it there.")
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ discovery + sources
+@app.get("/api/discover/{what}")
+def find(what: str, streamer: str = "", mine: bool = False):
+    """what: live | clips | vods. mine = only the streamers on your list. Returns {items, notes}."""
+    if what not in ("live", "clips", "vods"):
         raise HTTPException(404)
+    cfg = _cfg()
+    streamer = config.clean_login(streamer)
+    try:
+        return discover.search(cfg, what, streamer, mine)
     except Exception as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, discover.explain(e))
 
 
 class NewSource(BaseModel):
     url: str
-    kind: str = "vod"
+    kind: str = ""
     streamer: str = ""
     title: str = ""
     start: float | None = None
@@ -324,15 +405,36 @@ class NewSource(BaseModel):
 @app.post("/api/sources")
 def add_source(s: NewSource):
     cfg = _cfg()
-    if cfg.get("only_listed_streamers", True) and s.kind != "file" and not config.streamer(cfg, s.streamer):
-        raise HTTPException(400, f"'{s.streamer}' isn't in your streamers list in config.yaml")
-    sid = db.add_source(s.url, s.kind, s.streamer.lower(), s.title, {"start": s.start, "end": s.end, "minutes": s.minutes})
+    url, kind, streamer, minutes = s.url.strip(), s.kind, config.clean_login(s.streamer), s.minutes
+    if kind != "file":
+        if not url.lower().startswith(("http://", "https://")):
+            raise HTTPException(400, "Paste the full link, starting with https://")
+        seen_kind, seen_streamer = discover.identify(cfg, url)
+        kind, streamer = kind or seen_kind, seen_streamer or streamer
+        if not streamer:
+            raise HTTPException(400, "I can't tell whose video this is. Pick the streamer next to the link.")
+        if cfg.get("only_listed_streamers", True) and not config.streamer(cfg, streamer):
+            raise HTTPException(400, f"'{streamer}' isn't on your streamer list. Add them on the Find videos page first.")
+        if kind == "live":
+            minutes = minutes or 20
+    sid = db.add_source(url, kind, streamer, s.title, {"start": s.start, "end": s.end, "minutes": minutes})
     pipeline.submit(pipeline.process_source, sid)
-    return {"id": sid}
+    return {"id": sid, "streamer": streamer, "kind": kind}
+
+
+@app.get("/api/sources")
+def list_sources():
+    return db.rows("SELECT id,url,kind,streamer,title,status,message,created_at FROM sources ORDER BY id DESC LIMIT 20")
+
+
+@app.post("/api/sources/{sid}/stop")
+def stop_source(sid: int):
+    return {"ok": True, "stopped": pipeline.cancel(sid)}
 
 
 @app.post("/api/sources/{sid}/retry")
 def retry(sid: int):
+    pipeline.resume(sid)
     db.set_source(sid, status="queued", message="")
     pipeline.submit(pipeline.process_source, sid)
     return {"ok": True}
@@ -376,8 +478,7 @@ def edit_clip(cid: int, e: ClipEdit):
     if needs and not old["is_compilation"]:
         if old["editor"]:
             role = crew.ROLE_OF.get(old["editor"], crew.A)
-            threading.Thread(target=crew.edit_one, args=(cid, role, changes.get("layout") or old["layout"] or None),
-                             daemon=True).start()
+            stop.spawn("production", crew.edit_one, cid, role, changes.get("layout") or old["layout"] or None)
         else:
             pipeline.submit(pipeline.rerender, cid)
     return {"ok": True, "rerender": needs}
@@ -462,6 +563,44 @@ def delete_channel(cid: int):
     return {"ok": True}
 
 
+@app.get("/api/fury")
+def fury_overview():
+    return fury.overview([t["key"] for t in browser_ctl.tabs()])
+
+
+class FuryAssign(BaseModel):
+    key: str
+    profile: str = ""
+
+
+@app.post("/api/fury/assign")
+def fury_assign(a: FuryAssign):
+    if a.key not in [t["key"] for t in browser_ctl.tabs()]:
+        raise HTTPException(400, "unknown account")
+    fury.assign(a.key, a.profile)
+    return {"ok": True}
+
+
+class FuryProfile(BaseModel):
+    profile: str = ""
+
+
+@app.post("/api/fury/{what}")
+def fury_action(what: str, p: FuryProfile):
+    try:
+        if what == "open-app":
+            fury.open_app()
+        elif what == "start" and p.profile:
+            fury.endpoint(p.profile)
+        elif what == "stop" and p.profile:
+            fury.stop(p.profile)
+        else:
+            raise HTTPException(400, "unknown action")
+    except fury.FuryError as e:
+        raise HTTPException(409, str(e))
+    return {"ok": True}
+
+
 @app.get("/api/tabs")
 def tabs():
     busy = {r["place"][4:]: r for r in db.rows(
@@ -501,8 +640,8 @@ class Task(BaseModel):
 @app.post("/api/tabs/{key}/task")
 def tab_task(key: str, t: Task):
     research = key == browser_ctl.agent_browser.AGENT_TAB   # the Agent's own tab is read-only research
-    threading.Thread(target=browser_ctl.run_task, args=(key, t.goal), kwargs={"who": "Agent" if research else t.who, "research": research},
-                     daemon=True).start()
+    stop.spawn("agent" if research else "production", browser_ctl.run_task, key, t.goal,
+               who="Agent" if research else t.who, research=research)
     return {"ok": True}
 
 
@@ -547,7 +686,7 @@ def phone_activity():
 @app.post("/api/phone/task")
 def phone_task(t: Task):
     from . import android
-    threading.Thread(target=android.run_task, args=(t.goal,), kwargs={"who": t.who, "open_edits": False}, daemon=True).start()
+    stop.spawn("production", android.run_task, t.goal, who=t.who, open_edits=False)
     return {"ok": True}
 
 
@@ -671,7 +810,7 @@ class ChanKey(BaseModel):
 
 @app.post("/api/money/check")
 def money_check(c: ChanKey):
-    threading.Thread(target=money.check_channel, args=(c.channel,), daemon=True).start()
+    stop.spawn("production", money.check_channel, c.channel)
     return {"ok": True}
 
 
@@ -753,6 +892,15 @@ def restart():
 def shutdown():
     threading.Timer(0.3, lambda: os._exit(0)).start()
     return {"ok": True}
+
+
+@app.middleware("http")
+async def fresh_screens(request, call_next):
+    """The window must check the screen files each time, or it can keep showing the old ones after an update."""
+    response = await call_next(request)
+    if not request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 # UI last, so it doesn't shadow the API

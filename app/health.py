@@ -20,7 +20,7 @@ from pathlib import Path
 
 import requests
 
-from . import channels, config, llm, models, network, setup_steps, winenv
+from . import channels, config, discover, fury, llm, models, network, setup_steps, winenv
 from .setup_steps import StepFailed
 
 REPO = "ER404NF/ClipperLocal"
@@ -81,6 +81,23 @@ def _refresh_release_async():
         finally:
             _rel["busy"] = False
     threading.Thread(target=go, daemon=True).start()
+
+
+_update_checked = {"at": 0.0}
+
+
+def update_info() -> dict:
+    """For the bar at the top of the app. Never blocks: GitHub is asked in the background, once an hour."""
+    if time.time() - _update_checked["at"] > 3600:
+        _update_checked["at"] = time.time()
+        _refresh_release_async()
+    rel, cur = _rel["data"], current_version()
+    info = {"current": cur, "latest": (rel or {}).get("version", ""), "state": "", "pct": None, "message": "",
+            "available": bool(WINDOWS and rel and rel.get("installer_url") and _ver(rel["version"]) > _ver(cur))}
+    job = next((i for i in JOB["items"] if i["id"] == "update"), None)
+    if job:
+        info.update(state=job["state"], pct=job["pct"], message=job["message"])
+    return info
 
 
 def _item(id_, group, label, ok, detail="", problem="", fix=None) -> dict:
@@ -211,6 +228,27 @@ def check_edits(cfg):
                               "Come back here and press Check again."]))
 
 
+def check_fury(cfg):
+    label = "Fury browser"
+    if not fury.installed() or not fury.core_installed():
+        return _item("fury", "recommended", label, False,
+                     problem="Fury, the browser the accounts are posted from, isn't fully installed.",
+                     fix=_auto("fury", "Install Fury and its browser (version %s)" % fury.VERSION, 160) if WINDOWS
+                     else _manual(["Install Fury from its Releases page on GitHub."]))
+    keys = [c["key"] for c in channels.all_channels(cfg) if c["method"] == "browser"]
+    seen = fury.overview(keys, cfg)
+    if not seen["connected"]:
+        return _item("fury", "recommended", label, False, problem=seen["problem"],
+                     fix=_manual(["Open Fury (button on the Browser page).", "Sign in to your team server, if you use one.",
+                                  "Turn on Settings > Data > Local API.", "For shared profiles, also allow them on Fury's AI assistants screen.",
+                                  "Come back and press Check again."]))
+    missing = [k for k in keys if not seen["assigned"].get(k)]
+    if missing:
+        return _item("fury", "recommended", label, False, problem="No Fury profile chosen for: " + ", ".join(missing),
+                     fix=_manual(["Open the Browser page and choose a profile next to each account."]))
+    return _item("fury", "recommended", label, True, f"connected · {len(seen['profiles'])} profiles")
+
+
 def tailscale_installed() -> bool:
     if not WINDOWS:
         return bool(shutil.which("tailscale"))
@@ -248,7 +286,7 @@ def check_italy(cfg):
 def check_twitch(cfg):
     tw = cfg.get("twitch") or {}
     if tw.get("client_id") and tw.get("client_secret"):
-        return _item("twitch", "recommended", "Twitch keys (finding streams)", True, "keys saved")
+        return _item("twitch", "recommended", "Twitch keys (finding streams)", True, "keys saved on this PC")
     return _item("twitch", "recommended", "Twitch keys (finding streams)", False,
                  problem="Without Twitch keys the crew can't search for live streams or clips (you can still paste links).",
                  fix={"kind": "input", "action": "twitch",
@@ -277,11 +315,10 @@ def check_streamers(cfg):
     if real:
         return _item("streamers", "recommended", "Campaigns / streamers to clip", True, ", ".join(s.get("name", "?") for s in real[:5]))
     return _item("streamers", "recommended", "Campaigns / streamers to clip", False,
-                 problem="No clipping campaign is active yet. The crew only clips streamers whose campaign you joined.",
-                 fix=_manual(["Open the Campaigns page and press 'Find campaigns'. The Agent reads the web and lists campaigns with how to apply.",
-                              "Apply to one yourself (the Agent shows the steps), then tell the Agent \"I applied\".",
-                              "It studies the rules, explains how to clip, post, submit and get paid, and the crew starts clipping that streamer."],
-                             page="campaigns", button="Open Campaigns"))
+                 problem="Your streamer list is empty, so the crew has nobody to clip. It only clips streamers you list here.",
+                 fix=_manual(["Open the Find videos page and add the streamers whose clipping campaign you joined.",
+                              "No campaign yet? The Campaigns page finds them. After you apply, its streamer is added automatically."],
+                             page="find", button="Open Find videos"))
 
 
 def check_search(cfg):
@@ -317,12 +354,12 @@ def check_update(cfg):
     cur = current_version()
     if rel and _ver(rel["version"]) > _ver(cur) and WINDOWS and rel.get("installer_url"):
         return _item("update", "optional", "App version", False, problem=f"A newer version is available: {rel['tag']} (you have v{cur}).",
-                     fix=_auto("update", f"Download {rel['tag']} and run its installer (your data is kept)", 30))
+                     fix=_auto("update", f"Update to {rel['tag']} and restart (your data is kept)", 30))
     return _item("update", "optional", "App version", True, f"v{cur}" + (" · up to date" if rel else ""))
 
 
 CHECKS = [check_ollama, check_model, check_ffmpeg, check_webview2, check_whisper, check_adb, check_phone, check_edits,
-          check_tailscale, check_italy, check_twitch, check_channels, check_streamers, check_search, check_remotion, check_update]
+          check_tailscale, check_italy, check_fury, check_twitch, check_channels, check_streamers, check_search, check_remotion, check_update]
 
 
 def checks(cfg: dict | None = None) -> list[dict]:
@@ -400,7 +437,16 @@ def save_input(what: str, values: dict) -> dict:
             raise ValueError("Twitch rejected those keys. Check that the ID and secret are copied completely, with no spaces.")
         config.save_setting("twitch", "client_id", cid)
         config.save_setting("twitch", "client_secret", sec)
-        return {"ok": True, "message": "Twitch accepted the keys."}
+        cfg = config.load()
+        try:  # the same search the crew does, so "saved" really means "it works"
+            found = len(discover.live_streams(cfg))
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "message": "Twitch accepted the keys, but searching failed: " + discover.explain(e)}
+        game = cfg["twitch"].get("game_name", "Grand Theft Auto VI")
+        msg = f"Twitch works: {found} live {game} streams found."
+        if not discover.listed_names(cfg):
+            msg += " Next: add your streamers on the Find videos page."
+        return {"ok": True, "message": msg}
     raise ValueError("unknown setup item")
 
 
@@ -467,6 +513,10 @@ def _fix_model(arg=None):
         config.save_setting("team", "model", name)
 
 
+def _fix_fury(arg=None):
+    fury.install()
+
+
 def _fix_update(arg=None):
     if not WINDOWS:
         raise StepFailed("Updating from the app only works on Windows. Get the newest version from the project's Releases page.")
@@ -485,14 +535,14 @@ def _fix_update(arg=None):
         if want and want != h.hexdigest():
             dest.unlink(missing_ok=True)
             raise StepFailed("The downloaded installer didn't match its checksum, so it was deleted. Try again; if it keeps failing, download it from the Releases page.")
-    setup_steps.say("  Starting the installer. This app closes while it updates; reopen ClipperLocal from the Desktop icon afterwards.")
-    os.startfile(str(dest))  # noqa: S606  (Windows only; the installer stops the app itself)
+    setup_steps.say("  Installing. The app closes now and reopens by itself when the update is done.")
+    os.startfile(str(dest), arguments="/UPDATE")  # noqa: S606  (Windows only; the installer stops and restarts the app)
 
 
 ACTIONS = {
     "webview2": ("App window (WebView2)", _fix_webview2), "ollama": ("AI engine (Ollama)", _fix_ollama),
     "ffmpeg": ("Video tools (ffmpeg)", _fix_ffmpeg), "adb": ("Phone tools (adb)", _fix_adb),
-    "whisper": ("Captions model", _fix_whisper), "tailscale": ("Tailscale", _fix_tailscale),
+    "whisper": ("Captions model", _fix_whisper), "tailscale": ("Tailscale", _fix_tailscale), "fury": ("Fury browser", _fix_fury),
     "remotion": ("Animated edits (Remotion)", _fix_remotion), "model": ("AI model", _fix_model), "update": ("App update", _fix_update),
 }
 ORDER = list(ACTIONS)

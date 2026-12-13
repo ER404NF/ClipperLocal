@@ -53,6 +53,8 @@ export const ICON = {
   models: `<svg ${P}><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>`,
   brain: `<svg ${P}><circle cx="12" cy="5" r="2"/><circle cx="5" cy="17" r="2"/><circle cx="19" cy="17" r="2"/><circle cx="12" cy="12" r="2"/><path d="M12 7v3M10.5 13.2 6.5 15.8M13.5 13.2l4 2.6"/></svg>`,
   settings: `<svg ${P}><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>`,
+  stop: `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>`,
+  find: `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>`,
   send: `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>`,
   file: `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M10 8.5v7l5.5-3.5z"/></svg>`,
 };
@@ -71,6 +73,21 @@ export function setAccent(hex) {
 export function header(title, sub = "", right = "") {
   return `<header class="topbar"><div><div class="t">${title}</div>${sub ? `<div class="s">${sub}</div>` : ""}</div><div class="right">${right}</div></header>`;
 }
+
+// Text typed but not sent is kept while the app is open: page changes, live refreshes and engine restarts don't lose it.
+// Any field with data-draft="some-key" takes part. sessionStorage is emptied when the app closes.
+const draftKey = (field) => "draft:" + field.dataset.draft;
+export function keepDrafts(root = document) {
+  for (const f of $$("[data-draft]", root)) {
+    const v = sessionStorage.getItem(draftKey(f));
+    if (v != null && !f.value) { f.value = v; f.dispatchEvent(new Event("input", { bubbles: true })); }
+  }
+}
+export function saveDraft(f) { if (f.value) sessionStorage.setItem(draftKey(f), f.value); else sessionStorage.removeItem(draftKey(f)); }
+export function clearDrafts(root) {
+  for (const f of root.matches?.("[data-draft]") ? [root] : $$("[data-draft]", root)) { f.value = ""; saveDraft(f); }
+}
+document.addEventListener("input", (e) => { if (e.target.dataset?.draft) saveDraft(e.target); });
 
 export async function reveal(path) {
   if (TAURI) return guard(() => invoke("reveal_file", { path }));

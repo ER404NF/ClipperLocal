@@ -1,9 +1,8 @@
 """Every tool the agents can use, and which agent may use which (job boundaries live here)."""
 import json
-import threading
 import time
 
-from . import brain, channels, config, db, discover, phone, pipeline
+from . import brain, channels, config, db, discover, health, phone, pipeline, stop
 from .team import ROLES
 
 _found: dict[str, dict] = {}
@@ -16,6 +15,8 @@ SCHEMAS = {
     # --- shared
     "status": ("Overview: AI/Twitch/Italy box health, streamers, channels, clip counts, settings.", S()),
     "pipeline": ("What is in Finding, Clipping, Editing and Publishing right now.", S()),
+    "setup_check": ("Everything in the app that isn't working or isn't set up yet, with the steps to fix it. Use it when "
+                    "something fails or the operator asks why something doesn't work.", S()),
     "list_clips": ("List clips. status: ready (needs review), approved, posted, rejected, all.",
                    S(status={"type": "string", "enum": ["ready", "approved", "posted", "rejected", "all"]}, limit=INT)),
     "handoff": ("Pass a request that isn't your job to the production crew or the agent.",
@@ -40,13 +41,14 @@ SCHEMAS = {
     "agent_browse": ("Research with your own browser: open pages, search, read. Read-only: it never applies, logs in, buys or types personal details. "
                      "Give a clear goal and optionally a start url.", {**S(goal=STR, url=STR), "required": ["goal"]}),
     # --- production
-    "find_videos": ("Search Twitch for GTA 6 content: live, clips (top 24h) or vods (one streamer). Returns refs v1, v2...",
+    "find_videos": ("Search Twitch: live streams, clips or vods (past streams) of the streamers on the list, or of one streamer. "
+                    "Returns refs v1, v2... to give to start_processing.",
                     {**S(kind={"type": "string", "enum": ["live", "clips", "vods"]}, streamer=STR, limit=INT), "required": ["kind"]}),
     "start_processing": ("Download search results into assets and cut candidate clips.",
                          {**S(refs=ARR(STR), vod_from_min=NUM, vod_to_min=NUM, live_minutes=INT), "required": ["refs"]}),
     "process_link": ("Process a pasted Twitch/Kick/YouTube link.",
                      {**S(url=STR, streamer=STR, kind={"type": "string", "enum": ["vod", "clip", "live"]},
-                          vod_from_min=NUM, vod_to_min=NUM, live_minutes=INT), "required": ["url", "streamer", "kind"]}),
+                          vod_from_min=NUM, vod_to_min=NUM, live_minutes=INT), "required": ["url"]}),
     "start_hunt": ("Start a crew hunt: both clippers search their share of the streamers, cut candidates and cross-review.",
                    S(request=STR, streamers=ARR(STR))),
     "review_clip": ("Give your verdict on a teammate's clip.",
@@ -82,7 +84,7 @@ SCHEMAS = {
     "autopilot_status": ("Tomorrow's plan, today's posts, autopilot on/off, Italy box status.", S()),
 }
 
-COMMON = ["status", "pipeline", "list_clips", "handoff", "brain_search", "brain_read", "brain_write", "brain_learn", "list_opportunities"]
+COMMON = ["status", "setup_check", "pipeline", "list_clips", "handoff", "brain_search", "brain_read", "brain_write", "brain_learn", "list_opportunities"]
 AGENT_ONLY = ["scout_campaigns", "opportunity_update", "study_campaign", "agent_browse", "web_read"]
 PRODUCTION = ["find_videos", "start_processing", "process_link", "start_hunt", "review_clip", "edit_clip", "set_clip_status",
               "choose_layout", "start_editing", "make_compilation", "publish_request", "send_to_phone_qr", "browser_task",
@@ -104,6 +106,13 @@ def context_for(role: str) -> str:
     counts = {r["status"]: r["n"] for r in db.rows("SELECT status, COUNT(*) n FROM clips GROUP BY status")}
     busy = db.rows("SELECT status, COUNT(*) n FROM sources WHERE status NOT IN ('done','error') GROUP BY status")
     ctx = {"clips": counts, "sources_in_progress": {r["status"]: r["n"] for r in busy}}
+    cfg = config.load()
+    tw = cfg.get("twitch") or {}
+    ctx["twitch_connected"] = bool(tw.get("client_id") and tw.get("client_secret"))
+    ctx["streamers_you_may_clip"] = discover.listed_names(cfg)[:30]
+    broken = [i["label"] for i in health._cache["items"] if not i["ok"] and i["group"] != "optional"]
+    if broken:
+        ctx["not_set_up (use setup_check)"] = broken
     opps = db.rows("SELECT id, title, site, status FROM opportunities WHERE status NOT IN ('dismissed','rejected','expired','paid') "
                    "ORDER BY updated_at DESC LIMIT 8")
     if opps:
@@ -126,24 +135,35 @@ def _status(cfg):
 
 
 def find(cfg, kind, streamer="", limit=10):
-    if kind == "vods" and not streamer:
-        return {"error": "need a streamer name for vods"}
-    fn = {"live": discover.live_streams, "clips": discover.top_clips}.get(kind)
-    items = fn(cfg) if fn else discover.recent_vods(cfg, streamer, n=10)
-    if streamer:
-        items = [i for i in items if i["streamer"].lower() == streamer.lower()]
+    streamer = config.clean_login(streamer)
+    names = discover.listed_names(cfg)
+    try:
+        res = discover.search(cfg, kind, streamer, mine=bool(names))
+    except Exception as e:  # noqa: BLE001
+        return {"error": discover.explain(e)}
+    items = res["items"]
     out = []
     for i in items[: max(1, min(int(limit or 10), 25))]:
         ref = f"v{len(_found) + 1}"
         _found[ref] = i
         out.append({"ref": ref, "streamer": i["streamer"], "kind": i["kind"], "title": i["title"][:90],
                     "views": i.get("viewers"), "duration": i.get("duration"), "allowed": i["listed"]})
-    return {"results": out, "note": "allowed=false: not on the campaign list, don't process"}
+    note = " ".join(res["notes"])
+    if not names:
+        note = ("The streamer list is empty, so nothing can be processed yet. Tell the operator to add streamers on the "
+                "Find videos page. " + note)
+    elif any(not i["allowed"] for i in out):
+        note = "allowed=false: not on the list, don't process. " + note
+    return {"results": out, "note": note.strip()}
 
 
 def queue(cfg, url, kind, streamer, title="", vod_from_min=None, vod_to_min=None, live_minutes=None, crew=""):
+    seen_kind, seen_streamer = discover.identify(cfg, url)
+    kind, streamer = kind or seen_kind, seen_streamer or config.clean_login(streamer)
+    if not streamer:
+        return {"error": "whose video is this? Ask the operator for the streamer's name"}
     if cfg.get("only_listed_streamers", True) and not config.streamer(cfg, streamer):
-        return {"error": f"{streamer} is not on the allowed streamer list"}
+        return {"error": f"{streamer} is not on the streamer list. The operator adds streamers on the Find videos page."}
     opts = {"start": vod_from_min * 60 if vod_from_min is not None else None,
             "end": vod_to_min * 60 if vod_to_min is not None else None,
             "minutes": live_minutes or (20 if kind == "live" else None)}
@@ -185,10 +205,6 @@ def publish_request(cfg, clip_ids, chans):
     return {"action_id": aid, "waiting_for": "operator to click Confirm", "plan": lines}
 
 
-def _in_background(fn, *args):
-    threading.Thread(target=fn, args=args, daemon=True).start()
-
-
 def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
     """Runs a tool for an agent. Returns (result for the model, extra data for the UI)."""
     me = ROLES[role]
@@ -212,7 +228,7 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
             text = f"Handoff from {me['name']}: {req}"
             db.add_chat("event", text, room=to)
             responder = team.TEAM_OF_ROOM[to][0]
-            _in_background(lambda: team.run(responder, None, room=to))
+            team.answer(to, responder)
             return {"ok": True, "sent_to": to}, {}
         if name == "brain_search":
             return {"notes": [{"title": n["title"], "team": n["team"], "excerpt": n["body"][:300]}
@@ -228,6 +244,16 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
             n = brain.append(args.get("note") or "Hooks that worked", f"{args['lesson']} ({me['name']}, {time.strftime('%d %b')})",
                              "learning", me["name"], me["team"])
             return {"ok": True, "note": n["title"]}, {}
+        if name == "setup_check":
+            items = health.refresh()
+            bad = [{"what": i["label"], "problem": i["problem"],
+                    "steps": (i["fix"] or {}).get("steps") or ([f"Press Fix next to it: {i['fix']['what']}"] if (i["fix"] or {}).get("what") else []),
+                    "where": f"{(i['fix'] or {}).get('page') or 'setup'} page" if i["fix"] else "Setup check page",
+                    "importance": i["group"]} for i in items if not i["ok"]]
+            errors = [f"video {s['id']} ({s['streamer']}): {s['message'][:200]}" for s in
+                      db.rows("SELECT id, streamer, message FROM sources WHERE status='error' ORDER BY id DESC LIMIT 3")]
+            return {"problems": bad, "recent_video_errors": errors,
+                    "all_good": not bad and not errors}, {}
         if name == "find_videos":
             return find(cfg, args.get("kind", "clips"), args.get("streamer", ""), args.get("limit", 10)), {}
         if name == "start_processing":
@@ -239,11 +265,11 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
                                  args.get("vod_to_min"), args.get("live_minutes"), crew=me["name"]))
             return {"queued": out}, {}
         if name == "process_link":
-            return queue(cfg, args["url"], args.get("kind", "vod"), args.get("streamer", ""), "", args.get("vod_from_min"),
+            return queue(cfg, args["url"], args.get("kind", ""), args.get("streamer", ""), "", args.get("vod_from_min"),
                          args.get("vod_to_min"), args.get("live_minutes"), crew=me["name"]), {}
         if name == "start_hunt":
             from . import crew
-            _in_background(crew.hunt, args.get("request", ""), args.get("streamers") or [])
+            stop.spawn("production", crew.hunt, args.get("request", ""), args.get("streamers") or [])
             return {"ok": True, "note": "hunt started; both clippers will report in the crew room"}, {}
         if name == "review_clip":
             from . import crew
@@ -269,7 +295,7 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
         if name == "start_editing":
             from . import crew
             ids = [int(i) for i in args.get("clip_ids") or []]
-            _in_background(crew.edit_parallel, ids)
+            stop.spawn("production", crew.edit_parallel, ids)
             return {"ok": True, "editing": ids}, {}
         if name == "make_compilation":
             ids = [int(i) for i in args.get("clip_ids") or []]
@@ -321,7 +347,7 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
             from . import opps
             if opps._scout_lock.locked():
                 return {"ok": False, "note": "already searching"}, {}
-            _in_background(opps.scout, args.get("focus", ""))
+            stop.spawn(None, opps.scout, args.get("focus", ""))
             return {"ok": True, "note": "searching the web now; I'll post what I find in this chat in a few minutes"}, {}
         if name == "list_opportunities":
             from . import opps
@@ -335,7 +361,7 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
             return {"ok": True, "id": o["id"], "status": o["status"], "title": o["title"]}, {"opportunities": [o["id"]]}
         if name == "study_campaign":
             from . import opps
-            _in_background(opps.study, int(args["id"]))
+            stop.spawn(None, opps.study, int(args["id"]))
             return {"ok": True, "note": "reading the campaign pages now; the explanation will appear in this chat"}, {}
         if name == "agent_browse":
             from . import agent_browser, browser_ctl
@@ -346,6 +372,8 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
             return autopilot.summary(), {}
     except PermissionError as e:
         return {"error": str(e)}, {}
+    except stop.Stopped:
+        raise
     except Exception as e:
         return {"error": f"{e.__class__.__name__}: {e}"[:400]}, {}
     return {"error": f"unhandled tool {name}"}, {}

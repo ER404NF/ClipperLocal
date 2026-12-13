@@ -3,7 +3,7 @@ import json
 import sqlite3
 import threading
 import time
-from .config import DATA
+from .config import CLIPS_DIR, DATA, SOURCES_DIR
 
 _lock = threading.RLock()
 _conn = sqlite3.connect(DATA / "clipper.db", check_same_thread=False)
@@ -71,6 +71,9 @@ CREATE TABLE IF NOT EXISTS stats (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   channel TEXT, metric TEXT, value REAL, goal REAL, created_at REAL
 );
+CREATE TABLE IF NOT EXISTS streamers (
+  name TEXT PRIMARY KEY, credit TEXT DEFAULT '', allowed TEXT DEFAULT '[]', created_at REAL
+);
 CREATE TABLE IF NOT EXISTS tab_ports (
   key TEXT PRIMARY KEY, port INTEGER UNIQUE
 );
@@ -134,9 +137,22 @@ def _set(table, rid, kw, key="id"):
     q(f"UPDATE {table} SET {sets} WHERE {key}=?", (*kw.values(), rid))
 
 
+def _unused_id(table: str, rid: int, folder) -> int:
+    """A new row must not take over the files of an old one (the database can be reset while the videos stay)."""
+    with _lock:
+        if not (folder / str(rid)).exists():
+            return rid
+        new = max(int(p.name) for p in folder.iterdir() if p.name.isdigit()) + 1
+        q(f"UPDATE {table} SET id=? WHERE id=?", (new, rid))
+        q("UPDATE sqlite_sequence SET seq=? WHERE name=?", (new, table))
+        return new
+
+
 def add_source(url, kind, streamer, title, options, crew="") -> int:
-    return q("INSERT INTO sources(url,kind,streamer,title,options,created_at,crew) VALUES(?,?,?,?,?,?,?)",
-             (url, kind, streamer, title, json.dumps(options or {}), time.time(), crew)).lastrowid
+    with _lock:
+        sid = q("INSERT INTO sources(url,kind,streamer,title,options,created_at,crew) VALUES(?,?,?,?,?,?,?)",
+                (url, kind, streamer, title, json.dumps(options or {}), time.time(), crew)).lastrowid
+        return _unused_id("sources", sid, SOURCES_DIR)
 
 
 def set_source(sid, **kw):
@@ -146,7 +162,9 @@ def set_source(sid, **kw):
 def add_clip(**kw) -> int:
     kw.setdefault("created_at", time.time())
     cols = ",".join(kw)
-    return q(f"INSERT INTO clips({cols}) VALUES({','.join('?' * len(kw))})", tuple(kw.values())).lastrowid
+    with _lock:
+        cid = q(f"INSERT INTO clips({cols}) VALUES({','.join('?' * len(kw))})", tuple(kw.values())).lastrowid
+        return _unused_id("clips", cid, CLIPS_DIR)
 
 
 def set_clip(cid, **kw):
@@ -166,6 +184,29 @@ def log(place: str, who: str, task: str, step: str, state: str = "done") -> int:
     """Activity line shown in the Browser / Phone / Autopilot pages."""
     return q("INSERT INTO activity(place,who,task,step,state,created_at) VALUES(?,?,?,?,?,?)",
              (place, who, task, step, state, time.time())).lastrowid
+
+
+PLATFORMS = ["tiktok", "instagram", "youtube"]
+
+
+def added_streamers() -> list[dict]:
+    """Streamers the operator added on the Find videos page."""
+    out = []
+    for r in rows("SELECT * FROM streamers ORDER BY created_at"):
+        out.append({"name": r["name"], "platform": "twitch", "campaign": "added in the app", "credit": r["credit"],
+                    "allowed": json.loads(r["allowed"] or "[]") or PLATFORMS})
+    return out
+
+
+def save_streamer(name: str, credit: str = "", allowed: list[str] | None = None):
+    plats = [p for p in (allowed or []) if p in PLATFORMS] or PLATFORMS
+    q("INSERT INTO streamers(name,credit,allowed,created_at) VALUES(?,?,?,?) "
+      "ON CONFLICT(name) DO UPDATE SET credit=excluded.credit, allowed=excluded.allowed",
+      (name, credit[:200], json.dumps(plats), time.time()))
+
+
+def delete_streamer(name: str):
+    q("DELETE FROM streamers WHERE name=?", (name,))
 
 
 def campaign_allowlist() -> list[dict]:

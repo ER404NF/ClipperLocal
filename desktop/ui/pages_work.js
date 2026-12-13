@@ -1,5 +1,5 @@
 // Work pages: Agent, Production crew, Edit & review, Pipeline, Clips.
-import { $, $$, API, api, av, esc, guard, header, num, post, reveal, state, stepRow, toast } from "./core.js";
+import { $, $$, API, api, av, clearDrafts, esc, guard, header, keepDrafts, num, post, saveDraft, reveal, state, stepRow, toast } from "./core.js";
 import { chatRoom } from "./components.js";
 
 const STAGES = [["finding", "1 · Finding"], ["clipping", "2 · Clipping"], ["editing", "3 · Editing"], ["publishing", "4 · Publishing"]];
@@ -16,7 +16,7 @@ export const agent = {
        <div style="border-top:1px solid var(--line);padding-top:14px" class="col"><div class="row"><b>Needs review</b><a href="#/clips" class="small" style="margin-left:auto">All</a></div><div data-review class="col"></div></div></aside></div></div>`;
     chatRoom($("[data-room]", el), "agent", { placeholder: "Ask the agent anything, or tell it what you want the crews to do…",
       suggestions: ["What's the status?", "What did the crew post today?", "Ask the crew to hunt today's best clips", "Remember: kaicenat clips do best at 19:00"] });
-    $("[data-clear]", el).onclick = async () => { await guard(() => api("/api/chat?room=agent", { method: "DELETE" })); agent.render(el); };
+    $("[data-clear]", el).onclick = async () => { await guard(async () => { await post("/api/chat/stop?room=agent"); await api("/api/chat?room=agent", { method: "DELETE" }); }); agent.render(el); };
     this.refresh(el);
   },
   async refresh(el) {
@@ -52,7 +52,11 @@ export const crew = {
          <div class="mut">✓ Ask you before editing and before posting</div><div class="mut">✓ Never post without the Italy box</div></div></aside></div></div>`;
     this.room = chatRoom($("[data-room]", el), "production", { placeholder: "Talk to the crew… @A or @B for one of them",
       suggestions: ["Hunt today's best GTA 6 moments from our streamers", "@B research how top GTA 6 clip pages edit this week", "Use split-screen when the clip has slow parts"] });
-    $("[data-hunt]", el).onclick = async () => { await guard(() => post("/api/crew/hunt", {})); toast("Hunt started. The crew reports in the room."); };
+    $("[data-hunt]", el).onclick = async () => {
+      if (!state.status?.twitch) return toast("Connect Twitch first (Setup check).");
+      if (!(state.status?.streamers || []).length) { location.hash = "#/find"; return toast("Add at least one streamer first."); }
+      if (await guard(() => post("/api/crew/hunt", {}))) { toast("Hunt started. The crew reports in the room. Press Stop to interrupt."); this.room.reload(); }
+    };
     this.refresh(el);
   },
   async refresh(el) {
@@ -98,9 +102,10 @@ export const review = {
           <div class="small ${c.status === "edited" ? "ok-t" : "acc-t"}">${esc(stLabel(c.status))}${c.layout ? " · " + esc(c.layout) + " layout" : ""} · ${c.length}s</div>
           <div class="small mut" style="background:var(--panel);border-radius:8px;padding:8px 10px">Hook: “${esc(c.hook)}”${Object.entries(c.review || {}).map(([w, r]) => `<br>${esc(w)}: ${esc(r.verdict)}${r.note ? " · " + esc(r.note) : ""}`).join("")}</div>
           <div class="row">${["Stronger hook", "Cut first 2s", "Shorter", "Bigger captions", "Try split-screen", "No split-screen"].map((q) => `<button class="chip" data-quick="${q}">${q}</button>`).join("")}</div>
-          <label class="f">Feedback to ${esc(c.editor || "the crew")}<input data-fb placeholder="e.g. end it right after the splash"></label>
+          <label class="f">Feedback to ${esc(c.editor || "the crew")}<input data-fb data-draft="clip:${c.id}" placeholder="e.g. end it right after the splash"></label>
           <div class="row"><button class="btn paper" data-ok ${c.status !== "edited" ? "disabled" : ""}>Approve</button><button class="btn" data-send>Send feedback</button></div></div></section>`;
     }).join("")}</div>` : `<div class="empty">Nothing being edited. Pick clips from a shortlist in the crew room, or tick clips on the Clips page.</div>`;
+    keepDrafts(box);
   },
   bind(el) {
     el.addEventListener("click", async (e) => {
@@ -108,9 +113,9 @@ export const review = {
       const card = t.closest("[data-c]"); if (!card) return;
       const id = +card.dataset.c;
       if (t.dataset.ver) { $$("[data-ver]", card).forEach((b) => b.setAttribute("aria-selected", b === t)); $("[data-vid]", card).src = t.dataset.ver; }
-      if (t.dataset.quick) { $("[data-fb]", card).value = t.dataset.quick; }
+      if (t.dataset.quick) { $("[data-fb]", card).value = t.dataset.quick; saveDraft($("[data-fb]", card)); }
       if (t.dataset.send != null) { const text = $("[data-fb]", card).value.trim(); if (!text) return toast("Write the feedback first");
-        await guard(() => post("/api/crew/feedback", { clip_id: id, text })); toast("Sent. The crew re-edits it."); }
+        if (await guard(() => post("/api/crew/feedback", { clip_id: id, text }))) { clearDrafts($("[data-fb]", card)); toast("Sent. The crew re-edits it."); } }
       if (t.dataset.ok != null) { await guard(() => api(`/api/clips/${id}`, { method: "PATCH", body: { status: "approved" } })); toast("Approved. It goes into the next publish plan."); this.refresh(el, true); }
     });
   },
@@ -133,7 +138,8 @@ export const pipeline = {
     el.addEventListener("click", async (e) => {
       const t = e.target.closest(".item"); if (!t) return;
       if (t.dataset.type === "clip") location.hash = "#/clips?c=" + t.dataset.id;
-      else if (t.dataset.status === "error" && confirm("Retry this video?")) { await guard(() => post(`/api/sources/${t.dataset.id}/retry`)); this.refresh(el); }
+      else if (t.dataset.status === "error") { if (confirm("Retry this video?")) { await guard(() => post(`/api/sources/${t.dataset.id}/retry`)); this.refresh(el); } }
+      else if (confirm("Stop this video?")) { await guard(() => post(`/api/sources/${t.dataset.id}/stop`)); this.refresh(el); }
     });
   },
 };

@@ -9,8 +9,11 @@ import traceback
 from pathlib import Path
 
 from . import config, db, download, edit, highlights, llm, transcribe
+from .stop import Stopped
 
 _q: "queue.Queue[tuple]" = queue.Queue()
+_cancelled: set[int] = set()
+STOPPED_MSG = "Stopped by you. Click Retry to start it again."
 
 
 def submit(fn, *args):
@@ -39,6 +42,33 @@ def queue_size() -> int:
     return _q.qsize()
 
 
+def cancel(sid: int) -> bool:
+    """Stops one video that is waiting or being processed."""
+    src = db.one("SELECT status FROM sources WHERE id=?", (sid,))
+    if not src or src["status"] in ("done", "error"):
+        return False
+    _cancelled.add(sid)
+    db.set_source(sid, status="error", message=STOPPED_MSG)
+    return True
+
+
+def resume(sid: int):
+    _cancelled.discard(sid)
+
+
+def _crew_sources() -> list[int]:
+    return [r["id"] for r in db.rows("SELECT id FROM sources WHERE status NOT IN ('done','error') AND crew!=''")]
+
+
+def crew_busy() -> bool:
+    return bool(_crew_sources())
+
+
+def stop_crew() -> int:
+    """The crew's own videos (videos you added yourself have their own Stop button)."""
+    return sum(cancel(sid) for sid in _crew_sources())
+
+
 # ---------------------------------------------------------------- processing
 def credit_for(cfg, streamer: str) -> str:
     s = config.streamer(cfg, streamer)
@@ -57,32 +87,44 @@ def scoring_warning(moments: list[dict]) -> str:
 def process_source(sid: int):
     cfg = config.load()
     src = db.one("SELECT * FROM sources WHERE id=?", (sid,))
-    if not src:
+    if not src or sid in _cancelled:
         return
     opts = json.loads(src["options"] or "{}")
     folder = config.SOURCES_DIR / str(sid)
-    say = lambda m: db.set_source(sid, message=m)
+
+    def check():
+        if sid in _cancelled:
+            raise Stopped()
+
+    def step(**changes):
+        check()
+        db.set_source(sid, **changes)
+
+    say = lambda m: step(message=m)
     try:
-        db.set_source(sid, status="downloading", message="downloading video")
-        video = download.fetch(src["url"], src["kind"], folder, opts)
-        db.set_source(sid, path=str(video))
+        step(status="downloading", message="downloading video")
+        video = download.fetch(src["url"], src["kind"], folder, opts, should_stop=lambda: sid in _cancelled)
+        step(path=str(video))
         dur = download.duration(video)
 
-        db.set_source(sid, status="transcribing", message=f"transcribing {dur / 60:.0f} min of audio")
+        step(status="transcribing", message=f"transcribing {dur / 60:.0f} min of audio")
+        caption_problem = ""
         try:
-            segs = transcribe.transcribe(cfg, video)
+            segs = transcribe.transcribe(cfg, video, check=check)
         except Exception as e:
+            traceback.print_exc()
             segs = []
-            say(f"transcription failed ({e}); continuing without captions")
+            caption_problem = f"{e.__class__.__name__}: {e}"[:200]
+            say("captions failed; continuing without them")
 
-        db.set_source(sid, status="finding", message="finding best moments")
+        step(status="finding", message="finding best moments")
         moments = highlights.find(cfg, video, dur, segs, src["streamer"] or "", say)
 
         warn = scoring_warning(moments)
         if warn:
             from . import team
             team.post("agent", warn, {"error": True}, room="agent")
-        db.set_source(sid, status="rendering")
+        step(status="rendering")
         credit = credit_for(cfg, src["streamer"])
         for i, m in enumerate(moments):
             say(f"rendering clip {i + 1}/{len(moments)}")
@@ -91,7 +133,15 @@ def process_source(sid: int):
                               description=m.get("description", ""), reason=m.get("reason", ""),
                               status="rendering", found_by=src.get("crew") or "")
             _render_clip(cfg, cid, video, segs, credit)
-        db.set_source(sid, status="done", message=f"{len(moments)} clips ready for review" + (" · AI scoring failed, scores are placeholders" if warn else ""))
+        if caption_problem:
+            from . import team
+            team.post("agent", f"Captions failed for video {sid} ({caption_problem}). Its clips have no captions and the AI "
+                               "judged them without hearing the words. Open Setup check, then Retry the video.", {"error": True}, room="agent")
+        step(status="done", message=f"{len(moments)} clips ready for review"
+             + (" · AI scoring failed, scores are placeholders" if warn else "")
+             + (" · no captions: " + caption_problem if caption_problem else ""))
+    except Stopped:
+        db.set_source(sid, status="error", message=STOPPED_MSG)
     except Exception as e:
         traceback.print_exc()
         db.set_source(sid, status="error", message=str(e)[:500])

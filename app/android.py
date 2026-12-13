@@ -11,7 +11,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import config, db, playbooks, uiagent
+from . import config, db, playbooks, stop, uiagent
 
 _lock = threading.Lock()
 PHONE_DIR = "/sdcard/DCIM/ClipperLocal"
@@ -199,6 +199,9 @@ def run_task(goal: str, files: list[str] | None = None, who: str = "Clipper B", 
             time.sleep(3)
         hints = hints or playbooks.PHONE["edits_post"]
         for step in range(max_steps):
+            if stop.requested():
+                db.log(place, who, goal, "Stopped by you", "paused")
+                raise stop.Stopped()
             if PAUSED.is_set():
                 db.log(place, who, goal, "Paused by you", "paused")
                 return {"ok": False, "error": "paused by the operator"}

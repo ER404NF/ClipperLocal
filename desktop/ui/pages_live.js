@@ -1,13 +1,38 @@
 // Live pages: Browser (account tabs), Phone, Autopilot, Daily report.
-import { $, $$, API, ICON, TAURI, ago, api, av, esc, guard, header, invoke, num, post, reveal, state, stepRow, toast } from "./core.js";
+import { $, $$, API, ICON, TAURI, ago, api, av, clearDrafts, esc, guard, header, invoke, num, post, reveal, state, stepRow, toast } from "./core.js";
 
 const actState = (s) => ({ done: "done", now: "now", retry: "waiting", failed: "failed", paused: "waiting", waiting: "waiting" }[s] || "done");
 
 // ------------------------------------------------------------------ Browser
 export const browser = {
   key: null,
+  furyHtml: "",
+  fury: {},  // account -> chosen Fury profile
+  async refreshFury(el, tabs) {
+    const f = await api("/api/fury");
+    const accounts = tabs.filter((t) => t.key);
+    this.fury = f.assigned;
+    const name = (id) => f.profiles.find((p) => p.id === id)?.name;
+    const options = (key) => `<option value="">Not chosen</option>` + f.profiles.map((p) => `<option value="${esc(p.id)}" ${f.assigned[key] === p.id ? "selected" : ""}>${esc(p.name)}${p.team ? " (shared)" : ""}</option>`).join("")
+      + (f.assigned[key] && !name(f.assigned[key]) ? `<option value="${esc(f.assigned[key])}" selected>Chosen profile (not visible now)</option>` : "");
+    const state_ = !f.installed ? `<span class="warn-t">● Fury isn't installed</span> <a href="#/setup">Install it on Setup check</a>`
+      : f.connected ? `<span class="ok-t">● Connected · ${f.profiles.length} profile${f.profiles.length === 1 ? "" : "s"}</span>`
+      : `<span class="bad-t">● ${esc(f.problem)}</span>`;
+    const html = `<div class="row" style="flex-wrap:wrap"><b>Fury browser</b><span class="small">${state_}</span><span class="grow"></span>${f.installed ? `<button class="btn sm" data-fury="open-app">Open Fury</button>` : ""}</div>`
+      + (f.installed || f.connected ? accounts.map((t) => {
+        const id = f.assigned[t.key] || "";
+        const p = f.profiles.find((x) => x.id === id);
+        return `<div class="row small"><span style="min-width:150px">${esc(t.key)}</span><select data-assign="${esc(t.key)}" aria-label="Fury profile for ${esc(t.key)}">${options(t.key)}</select>`
+          + (p ? (p.running ? `<span class="ok-t">open</span><button class="btn sm" data-fury="stop" data-profile="${esc(id)}">Close</button>`
+            : `<button class="btn sm" data-fury="start" data-profile="${esc(id)}">Open</button>`) : "") + `</div>`;
+      }).join("") : "");
+    const box = $("[data-furybox]", el);
+    if (html !== this.furyHtml && !box.contains(document.activeElement?.closest?.("select") || null)) { this.furyHtml = html; box.innerHTML = html; }
+  },
   render(el) {
-    el.innerHTML = `<div class="tabs" role="tablist" aria-label="Account tabs" data-tabs></div>
+    this.furyHtml = "";
+    el.innerHTML = `<div class="col" data-furybox style="padding:12px 16px;border-bottom:1px solid var(--line);flex:none;gap:8px;max-height:40%;overflow:auto"></div>
+      <div class="tabs" role="tablist" aria-label="Account tabs" data-tabs></div>
       <div class="row" style="padding:8px 16px;background:var(--surf);border-bottom:1px solid var(--line);flex:none">
         <span class="grow mono mut" data-url style="height:30px;display:flex;align-items:center;padding:0 12px;border-radius:7px;background:var(--panel);border:1px solid var(--line2)">—</span>
         <span class="small" data-net></span>
@@ -15,7 +40,7 @@ export const browser = {
       <div class="page"><div class="split" style="min-height:100%"><section class="main" style="padding:20px;background:var(--panel)">
         <div class="mirror" data-mirror><div class="empty">The crew's view of this tab shows here while they work.</div></div>
         <form class="row" data-ask style="margin-top:12px"><label class="sr" for="tabask">Ask the crew to do something in this tab</label>
-          <input id="tabask" class="grow" placeholder="Ask the crew to do something in this tab, e.g. check the last 3 posts went live">
+          <input id="tabask" data-draft="ask:tab" class="grow" placeholder="Ask the crew to do something in this tab, e.g. check the last 3 posts went live">
           <select data-who aria-label="Who"><option>Clipper A</option><option>Clipper B</option></select><button class="btn pri">Do it</button></form></section>
       <aside class="sidepanel" aria-label="Agent activity"><div class="row" data-who-now><b>Activity</b></div><div class="steps" data-steps></div>
         <div class="row"><button class="btn" data-pause>Pause everything</button><button class="btn" data-take>Take over</button></div>
@@ -25,12 +50,14 @@ export const browser = {
   },
   async refresh(el) {
     const tabs = await api("/api/tabs");
+    await this.refreshFury(el, tabs);
     if (!tabs.length) { $("[data-tabs]", el).innerHTML = `<span class="small sub" style="padding:8px">No accounts yet. Add them on the Channels page.</span>`; return; }
     if (!this.key || !tabs.find((t) => t.key === this.key)) this.key = tabs[0].key;
     const dotc = { tiktok: "var(--paper)", instagram: "#E1306C", youtube: "var(--bad)" };
     $("[data-tabs]", el).innerHTML = tabs.map((t) => `<button class="tab" role="tab" aria-selected="${t.key === this.key}" data-tab="${esc(t.key)}"><span class="dot" style="border-radius:2px;background:${dotc[t.platform]}"></span>${esc(t.key)}${t.agent ? av(t.agent, 16) : ""}</button>`).join("");
     const t = tabs.find((x) => x.key === this.key);
     $("[data-url]", el).textContent = t.upload_url;
+    $("[data-open]", el).textContent = this.fury[t.key] ? "Open in Fury" : TAURI ? "Open in the browser window" : "Open in a new tab";
     const net = state.status?.italy_box || {};
     $("[data-net]", el).innerHTML = t.proxy ? (net.ok ? `<span class="ok-t">● Italy box · ${esc(net.city || "")}</span>` : `<span class="bad-t">● Italy box offline</span>`) : `<span class="warn-t">● direct (no proxy)</span>`;
     const acts = await api(`/api/tabs/${encodeURIComponent(this.key)}/activity`);
@@ -42,14 +69,25 @@ export const browser = {
     $("[data-files]", el).innerHTML = ready.slice(0, 5).map((c) => `<button class="row card" style="padding:8px 10px;color:var(--paper);text-align:left" data-file="${c.id}">${ICON.file}<span class="mono">#${c.id}</span><span class="small mut grow">${esc(c.title.slice(0, 40))}</span></button>`).join("") || `<span class="small sub">Approved clips show here.</span>`;
   },
   bind(el) {
+    el.addEventListener("change", async (e) => {
+      const key = e.target.dataset.assign; if (!key) return;
+      await guard(() => post("/api/fury/assign", { key, profile: e.target.value }));
+      e.target.blur(); this.refresh(el);
+    });
     el.addEventListener("click", async (e) => {
       const t = e.target.closest("button"); if (!t) return;
+      if (t.dataset.fury) {
+        const r = await guard(() => post(`/api/fury/${t.dataset.fury}`, { profile: t.dataset.profile || "" }));
+        if (r) this.refresh(el);
+        return;
+      }
       if (t.dataset.tab) { this.key = t.dataset.tab; this.refresh(el); }
       if (t.dataset.open != null) {
         const tab = (await api("/api/tabs")).find((x) => x.key === this.key);
-        if (TAURI) guard(() => invoke("open_browser", { tab: this.key })); else window.open(tab.upload_url, "_blank");
+        if (this.fury[this.key]) await guard(() => post("/api/fury/start", { profile: this.fury[this.key] }));
+        else if (TAURI) guard(() => invoke("open_browser", { tab: this.key })); else window.open(tab.upload_url, "_blank");
       }
-      if (t.dataset.take != null) { await guard(() => post(`/api/tabs/${encodeURIComponent(this.key)}/takeover`)); if (TAURI) invoke("open_browser", { tab: this.key }); toast("The crew stopped. The tab is yours."); }
+      if (t.dataset.take != null) { await guard(() => post(`/api/tabs/${encodeURIComponent(this.key)}/takeover`)); if (TAURI && !this.fury[this.key]) invoke("open_browser", { tab: this.key }); toast("The crew stopped. The tab is yours."); }
       if (t.dataset.pause != null) { await guard(() => post("/api/autopilot/pause", { on: true })); toast("Everything paused. Resume on the Autopilot page."); }
       if (t.dataset.file) { const r = await guard(() => post(`/api/clips/${t.dataset.file}/export`)); if (r) reveal(r.path); }
     });
@@ -57,7 +95,7 @@ export const browser = {
       if (!e.target.matches("[data-ask]")) return; e.preventDefault();
       const goal = $("#tabask", el).value.trim(); if (!goal) return;
       await guard(() => post(`/api/tabs/${encodeURIComponent(this.key)}/task`, { goal, who: $("[data-who]", el).value }));
-      $("#tabask", el).value = ""; toast("On it. Watch the activity on the right.");
+      clearDrafts($("#tabask", el)); toast("On it. Watch the activity on the right.");
     });
   },
 };
@@ -69,7 +107,7 @@ export const phone = {
       `<div class="page"><div class="pagepad"><div class="row" style="align-items:flex-start;gap:24px">
         <section class="col" style="align-items:center;flex:none"><div class="phoneframe" data-screen><span class="small sub" style="padding:20px;text-align:center">Phone screen shows here</span></div><span class="small sub">Live mirror</span></section>
         <section class="col grow" style="min-width:300px"><div class="card pad col"><div class="row" data-who><b>What the crew is doing</b></div><div class="steps" data-steps></div></div>
-          <form class="card pad col" data-ask><b>Ask the crew to do something on the phone</b><label class="sr" for="phask">Task</label><input id="phask" placeholder="e.g. open Edits and check the drafts"><div class="row"><select data-wh aria-label="Who"><option>Clipper B</option><option>Clipper A</option></select><button class="btn pri">Do it</button></div></form></section>
+          <form class="card pad col" data-ask><b>Ask the crew to do something on the phone</b><label class="sr" for="phask">Task</label><input id="phask" data-draft="ask:phone" placeholder="e.g. open Edits and check the drafts"><div class="row"><select data-wh aria-label="Who"><option>Clipper B</option><option>Clipper A</option></select><button class="btn pri">Do it</button></div></form></section>
         <aside class="card pad col" style="flex:1 1 260px;max-width:340px" data-status><b>Phone status</b></aside></div></div></div>`;
     this.refresh(el, true);
   },
@@ -93,7 +131,7 @@ export const phone = {
     el.addEventListener("submit", async (e) => {
       if (!e.target.matches("[data-ask]")) return; e.preventDefault();
       const goal = $("#phask", el).value.trim(); if (!goal) return;
-      await guard(() => post("/api/phone/task", { goal, who: $("[data-wh]", el).value })); toast("On it");
+      if (await guard(() => post("/api/phone/task", { goal, who: $("[data-wh]", el).value }))) { clearDrafts($("#phask", el)); toast("On it"); }
     });
   },
 };
@@ -113,7 +151,7 @@ export const autopilot = {
           <div class="card pad col" data-rules></div></section>
         <aside class="col" style="flex:1 1 320px;max-width:380px">
           <div class="card pad col"><div class="row"><b>Live now</b><span class="dot" style="background:var(--ok)"></span></div><div data-live class="col small"></div></div>
-          <form class="card pad col" data-fb><b>Feedback</b><label class="sr" for="apfb">Feedback</label><textarea id="apfb" rows="3" placeholder="Anything about a clip, a caption or a time. The crew fixes it before the next post."></textarea><button class="btn">Send to crew</button></form></aside></div></div></div>`;
+          <form class="card pad col" data-fb><b>Feedback</b><label class="sr" for="apfb">Feedback</label><textarea id="apfb" data-draft="feedback:plan" rows="3" placeholder="Anything about a clip, a caption or a time. The crew fixes it before the next post."></textarea><button class="btn">Send to crew</button></form></aside></div></div></div>`;
     this.refresh(el, true);
   },
   async refresh(el, first) {
@@ -162,7 +200,7 @@ export const autopilot = {
     el.addEventListener("submit", async (e) => {
       if (!e.target.matches("[data-fb]")) return; e.preventDefault();
       const text = $("#apfb", el).value.trim(); if (!text) return;
-      await guard(() => post("/api/crew/feedback", { text, target: "publish plan" })); $("#apfb", el).value = ""; toast("Sent to the crew");
+      await guard(() => post("/api/crew/feedback", { text, target: "publish plan" })); clearDrafts($("#apfb", el)); toast("Sent to the crew");
     });
   },
 };

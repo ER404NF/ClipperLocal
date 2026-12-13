@@ -1,6 +1,7 @@
 """Paths and settings. config.yaml (falls back to config.example.yaml) + toggles saved from the app."""
 import json
 import os
+import re
 from pathlib import Path
 
 from . import winenv  # noqa: F401  (must run first: UTF-8, tool paths, quiet subprocesses on Windows)
@@ -29,6 +30,7 @@ DEFAULTS = {
     "network": {"italy_box_proxy": "", "expect_country": "IT", "verify_tab_exit": True},
     "phone": {"adb": "adb", "serial": "", "edits_package": ""},
     "research": {"provider": "ddgs", "brave_key": ""},
+    "fury": {"port": 35000, "profiles": {}},
     "scout": {"enabled": True, "time": "10:00", "focus": "GTA 6", "sites": "", "max_pages": 10},
 }
 
@@ -50,17 +52,36 @@ def load() -> dict:
                 cfg.setdefault(section, {}).update(values or {})
         except Exception:
             pass
-    # streamers from campaigns the operator applied to are allowed too (see app/opps.py)
-    try:
-        from . import db
-        have = {str(x.get("name", "")).lower() for x in cfg.get("streamers") or []}
-        cfg["streamers"] = list(cfg.get("streamers") or []) + [x for x in db.campaign_allowlist() if x["name"].lower() not in have]
-    except Exception:
-        pass
+    cfg["streamers"] = _streamers(cfg.get("streamers"))
     # the one team model also drives the classic agent + clip scoring
     cfg.setdefault("llm", {})
     cfg["llm"]["model"] = cfg["team"]["model"]
     return cfg
+
+
+def clean_login(text) -> str:
+    """'@Name', 'twitch.tv/Name' and 'https://www.twitch.tv/Name?x=1' all mean the Twitch login 'name'."""
+    s = str(text or "").strip().lower()
+    s = re.sub(r"^(https?://)?(www\.|m\.)?twitch\.tv/", "", s)
+    return re.sub(r"[^a-z0-9_]", "", s.lstrip("@").split("/")[0].split("?")[0])
+
+
+def _streamers(from_file) -> list[dict]:
+    """Everyone the crew may clip: config.yaml, the app's own list, and campaigns the operator applied to (app/opps.py)."""
+    groups = [("file", [x if isinstance(x, dict) else {"name": x} for x in from_file or []])]
+    try:
+        from . import db
+        groups += [("app", db.added_streamers()), ("campaign", db.campaign_allowlist())]
+    except Exception:
+        pass
+    out, seen = [], set()
+    for origin, items in groups:
+        for item in items:
+            name = clean_login(item.get("name"))
+            if name and name not in seen:
+                seen.add(name)
+                out.append({**item, "name": name, "origin": origin})
+    return out
 
 
 def save_setting(section: str, key: str, value):

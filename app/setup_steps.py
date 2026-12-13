@@ -456,6 +456,17 @@ def step_admin():
         say(f"  Tailscale: {e} (install it from tailscale.com later)")
 
 
+def step_fury():
+    """The browser the accounts are posted from. A failure here doesn't stop the install: the Setup check offers it again."""
+    if not WINDOWS:
+        return
+    from app import fury
+    try:
+        fury.install()
+    except Exception as e:  # noqa: BLE001
+        say(f"  Fury: {e} (you can install it later from the app's Setup check)")
+
+
 def step_check():
     from app import winenv  # noqa: F401  (puts tools/ on PATH)
     problems = []
@@ -471,6 +482,7 @@ def step_check():
 
 STEPS = [("App window (WebView2)", step_webview2), ("Video tools", step_ffmpeg), ("Phone tools", step_adb), ("AI engine", step_ollama),
          ("Settings", step_config), ("AI model", step_models), ("Captions", step_whisper),
+         ("Fury browser", step_fury),
          ("Final check", step_check)]
 
 

@@ -154,6 +154,9 @@ label.f { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font
 /* modal / toast / boot */
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.65); display: flex; align-items: center; justify-content: center; z-index: 10; }
 .modal-box { background: var(--surf); border: 1px solid var(--line2); border-radius: 14px; padding: 18px; width: min(640px, 92vw); max-height: 88vh; overflow: auto; }
+.updbar { position: fixed; top: 0; left: 0; right: 0; height: 40px; z-index: 10; display: flex; align-items: center; justify-content: center; gap: 12px; background: var(--accent); color: var(--ink); font-weight: 600; font-size: 13px; }
+.updbar.hidden { display: none; }
+body.has-upd { padding-top: 40px; }
 #toast { position: fixed; bottom: 18px; right: 18px; background: var(--paper); color: var(--ink); font-weight: 500; padding: 10px 16px; border-radius: 10px; display: none; max-width: 440px; z-index: 30; }
 .boot { position: fixed; inset: 0; background: var(--ink); display: flex; align-items: center; justify-content: center; text-align: center; z-index: 20; color: var(--sub); }
 .spinner { width: 34px; height: 34px; border: 3px solid var(--line3); border-top-color: var(--accent); border-radius: 50%; margin: 0 auto 12px; animation: spin 1s linear infinite; }

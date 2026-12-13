@@ -86,7 +86,7 @@ def seed(status="found"):
 
 
 def test_applying_unlocks_the_streamer_and_tracks_money(monkeypatch):
-    monkeypatch.setattr(opps.threading, "Thread", lambda target=None, args=(), **k: type("T", (), {"start": lambda self: None})())
+    monkeypatch.setattr(opps.stop, "spawn", lambda scope, fn, *a, **k: None)  # no background work in this test
     oid = seed()
     assert not [s for s in config.load()["streamers"] if s["name"] == "ninja"]
     opps.set_status(oid, "applied")
@@ -152,7 +152,7 @@ def test_only_the_agent_scouts_but_everyone_can_read_campaigns():
 
 
 def test_agent_records_progress_through_the_tool(monkeypatch):
-    monkeypatch.setattr(opps.threading, "Thread", lambda target=None, args=(), **k: type("T", (), {"start": lambda self: None})())
+    monkeypatch.setattr(opps.stop, "spawn", lambda scope, fn, *a, **k: None)  # no background work in this test
     oid = seed()
     res, extra = tools.run("agent", "opportunity_update", {"id": oid, "status": "applied"})
     assert res["status"] == "applied" and extra == {"opportunities": [oid]}

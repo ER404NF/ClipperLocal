@@ -16,7 +16,7 @@ from pathlib import Path
 
 import re
 
-from . import agent_browser, channels, config, db, network, pipeline, playbooks, postlinks, uiagent
+from . import agent_browser, channels, config, db, fury, network, pipeline, playbooks, postlinks, stop, uiagent
 
 TAB_BASE_PORT = 9301
 # Stops WebRTC from revealing the real (Turkish) IP around the proxy: only proxied traffic is allowed.
@@ -132,7 +132,24 @@ class Session:
     def __enter__(self):
         from playwright.sync_api import sync_playwright
         self.pw = sync_playwright().start()
+        try:
+            return self._open()
+        except BaseException:
+            self.pw.stop()
+            raise
+
+    def _open(self):
         t = self.t
+        cfg = config.load()
+        profile = fury.assigned(t["key"], cfg)
+        if profile:   # this account lives in a Fury profile: never fall back to another browser
+            self.browser = self.pw.chromium.connect_over_cdp(fury.endpoint(profile))
+            self.ctx = self.browser.contexts[0]
+            self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+            self.page.bring_to_front()
+            return self
+        if t["platform"] != "web" and fury.installed():
+            raise RuntimeError(f"{t['key']} has no Fury profile yet. Open the Browser page and choose one for it.")
         mode = (config.load().get("browser") or {}).get("mode", "auto")
         if mode in ("auto", "app") and sys.platform == "win32":
             if not _cdp_up(t["cdp_port"]):
@@ -314,6 +331,9 @@ def run_task(key: str, goal: str, files: list[str] | None = None, who: str = "Cl
             if start_url:
                 page.goto(start_url, wait_until="domcontentloaded", timeout=45000)
             for step in range(max_steps):
+                if stop.requested():
+                    db.log(place, who, goal, "Stopped by you", "paused")
+                    raise stop.Stopped()
                 if PAUSED.is_set() or key in _stop:
                     db.log(place, who, goal, "Paused by you", "paused")
                     return {"ok": False, "error": "paused by the operator", "steps": step}

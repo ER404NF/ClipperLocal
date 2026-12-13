@@ -4,6 +4,7 @@
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 
 !ifndef VERSION
   !define VERSION "0.4.0"
@@ -38,9 +39,34 @@ VIAddVersionKey "LegalCopyright" "ClipperLocal"
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "Show the guide"
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 
+; "/UPDATE" is how the app's "Update and restart" button runs this installer: no questions, progress only,
+; then the app is opened again.
+Var Updating
+Function SkipOnUpdate
+  ${If} $Updating == "1"
+    Abort
+  ${EndIf}
+FunctionEnd
+Function .onInit
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${IfNot} ${Errors}
+    StrCpy $Updating "1"
+  ${EndIf}
+FunctionEnd
+Function .onInstFailed
+  ${If} $Updating == "1"
+    Exec '"$INSTDIR\ClipperLocal.exe"'
+  ${EndIf}
+FunctionEnd
+
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnUpdate
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnUpdate
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnUpdate
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -129,14 +155,21 @@ Section "ClipperLocal" SecMain
   !insertmacro Step "Python packages (3/4, a few minutes)" '"$INSTDIR\tools\uv.exe" pip install --python "$INSTDIR\.venv\Scripts\python.exe" -r "$INSTDIR\requirements.txt"'
 
   ; One admin prompt for the firewall rule (phone share) and Tailscale (Italy box). Saying No is fine.
-  DetailPrint ""
-  DetailPrint "===== Firewall + Tailscale (Windows asks for permission) ====="
-  ExecShellWait "runas" "$INSTDIR\.venv\Scripts\python.exe" '"$INSTDIR\installer\steps.py" admin' SW_HIDE
+  ; Not repeated on an update: the Setup check offers it if something is still missing.
+  ${If} $Updating != "1"
+    DetailPrint ""
+    DetailPrint "===== Firewall + Tailscale (Windows asks for permission) ====="
+    ExecShellWait "runas" "$INSTDIR\.venv\Scripts\python.exe" '"$INSTDIR\installer\steps.py" admin' SW_HIDE
+  ${EndIf}
 
   !insertmacro Step "Tools and AI model (4/4, the long part)" '"$INSTDIR\.venv\Scripts\python.exe" "$INSTDIR\installer\steps.py"'
 
   DetailPrint ""
   DetailPrint "ClipperLocal is installed. Open it from the Desktop icon."
+  ${If} $Updating == "1"
+    SetAutoClose true
+    Exec '"$INSTDIR\ClipperLocal.exe"'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"

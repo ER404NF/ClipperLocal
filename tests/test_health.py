@@ -133,6 +133,11 @@ def test_twitch_keys_are_tested_before_they_are_saved(monkeypatch):
         health.save_input("twitch", {"client_id": "abc", "client_secret": "def"})
     assert not (config.load().get("twitch") or {}).get("client_id")
     monkeypatch.setattr(health.requests, "post", lambda *a, **k: R(200))
+    def broken(cfg): raise RuntimeError("Twitch has no game called x")
+    monkeypatch.setattr(health.discover, "live_streams", broken)
+    res = health.save_input("twitch", {"client_id": "abc", "client_secret": "def"})
+    assert not res["ok"] and "searching failed" in res["message"]  # a good token is not enough
+    monkeypatch.setattr(health.discover, "live_streams", lambda cfg: [{}, {}])
     assert health.save_input("twitch", {"client_id": "abc", "client_secret": "def"})["ok"]
     assert config.load()["twitch"]["client_id"] == "abc"
 

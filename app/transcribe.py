@@ -1,8 +1,12 @@
 """Local speech-to-text with faster-whisper (word timestamps for captions)."""
 import json
+import subprocess
 from pathlib import Path
 
+import numpy as np
+
 _model = {"key": None, "m": None}
+_gpu = {"broken": False}  # set when the graphics card can't run captions (usually missing CUDA libraries)
 
 
 def _load(cfg):
@@ -12,6 +16,8 @@ def _load(cfg):
         from faster_whisper import WhisperModel
 
         device, ctype = key[1], key[2]
+        if _gpu["broken"]:
+            device, ctype = "cpu", "int8"
         if device == "auto":
             try:
                 import ctranslate2
@@ -26,18 +32,40 @@ def _load(cfg):
     return _model["m"]
 
 
-def transcribe(cfg, video: Path) -> list[dict]:
+def audio_samples(video: Path) -> np.ndarray:
+    """The video's sound as 16 kHz mono floats, decoded by ffmpeg. faster-whisper's own reader (PyAV) breaks with newer
+    PyAV releases ('unexpected keyword argument metadata_errors'), which silently left every clip without captions."""
+    p = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+                       capture_output=True)
+    if p.returncode:
+        raise RuntimeError("Couldn't read the video's sound: " + p.stderr.decode("utf-8", "replace")[-200:])
+    return np.frombuffer(p.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def transcribe(cfg, video: Path, check=lambda: None) -> list[dict]:
     """Returns [{start,end,text,words:[{start,end,word}]}], cached next to the video."""
     cache = video.with_name("transcript.json")
     if cache.exists():
         return json.loads(cache.read_text(encoding="utf-8"))
-    model = _load(cfg)
+    samples = audio_samples(video)
     lang = (cfg.get("clipping") or {}).get("language")
-    segments, _info = model.transcribe(
-        str(video), word_timestamps=True, vad_filter=True, language=lang
-    )
+    try:
+        out = _run(_load(cfg), samples, lang, check)
+    except RuntimeError as e:
+        if _gpu["broken"] or not any(w in str(e).lower() for w in ("cuda", "cublas", "cudnn")):
+            raise
+        print(f"captions: the graphics card can't be used ({e}); switching to the processor")
+        _gpu["broken"], _model["key"] = True, None
+        out = _run(_load(cfg), samples, lang, check)
+    cache.write_text(json.dumps(out), encoding="utf-8")
+    return out
+
+
+def _run(model, samples, lang, check) -> list[dict]:
+    segments, _info = model.transcribe(samples, word_timestamps=True, vad_filter=True, language=lang)
     out = []
     for s in segments:
+        check()  # raises when the operator stopped this video
         out.append(
             {
                 "start": s.start,
@@ -46,7 +74,6 @@ def transcribe(cfg, video: Path) -> list[dict]:
                 "words": [{"start": w.start, "end": w.end, "word": w.word} for w in (s.words or [])],
             }
         )
-    cache.write_text(json.dumps(out), encoding="utf-8")
     return out
 
 

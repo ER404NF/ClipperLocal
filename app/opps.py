@@ -15,7 +15,7 @@ import threading
 import time
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from . import agent_browser, brain, config, db, research, team
+from . import agent_browser, brain, config, db, research, stop, team
 
 STATUSES = ("found", "interested", "applied", "active", "submitted", "paid", "rejected", "expired", "dismissed")
 SOCIAL_HOSTS = ("youtube.com", "youtu.be", "tiktok.com", "instagram.com", "facebook.com", "twitter.com", "x.com", "twitch.tv",
@@ -217,6 +217,7 @@ def scout(hint: str = "", daily: bool = False) -> dict:
         SCOUT["total"] = len(urls)
         checked = 0
         for u in urls:
+            stop.check()
             SCOUT["current"] = u
             try:
                 page = agent_browser.read_page(u)
@@ -245,6 +246,11 @@ def scout(hint: str = "", daily: bool = False) -> dict:
 
 def _report_scout(new_ids: list[int], checked: int, focus: str, daily: bool):
     if not new_ids:
+        if not checked:
+            _say(f"{'Daily search: ' if daily else ''}I couldn't read any pages about {focus} clipping campaigns, so I don't know "
+                 "if there are new ones. Check the internet connection and Web search on Setup check, or add the campaign "
+                 "page's address in Settings.")
+            return
         _say(f"{'Daily search: ' if daily else ''}I read {checked} page{'s' if checked != 1 else ''} about {focus} clipping campaigns and found "
              f"nothing new. The campaigns I found earlier are on the Campaigns page.")
         return
@@ -262,6 +268,7 @@ def _study_text(o: dict) -> tuple[str, list[str]]:
     main = agent_browser.read_page(o["url"])
     parts, urls = [f"[{main['url']}]\n{main['text'][:6000]}"], [main["url"]]
     for u in agent_browser.pick_links(main, STUDY_WORDS, limit=3):
+        stop.check()
         try:
             pg = agent_browser.read_page(u)
             parts.append(f"[{pg['url']}]\n{pg['text'][:3500]}")
@@ -368,7 +375,7 @@ def _brief_production(o: dict, d: dict):
     cfg = config.load()
     if o["streamer"] and (cfg.get("twitch") or {}).get("client_id"):
         from . import crew
-        threading.Thread(target=crew.hunt, args=(brief, [o["streamer"]]), daemon=True).start()
+        stop.spawn("production", crew.hunt, brief, [o["streamer"]])
 
 
 # ------------------------------------------------------------------ lifecycle
@@ -413,7 +420,7 @@ def set_status(oid: int, status: str, note: str = "", amount: float | None = Non
         _say(f"Good. **{name}**: " + apply_steps(o) + "\n\nTell me when you've applied and I'll study the rules and explain how to clip, post, submit and get paid.", {"opportunities": [oid]})
     elif status in ("applied", "active") and before not in ("applied", "active", "submitted") and not o["studied"]:
         _say(f"Nice. Let me read the rules and payout terms of **{name}** properly, then I'll tell you exactly what to do next.")
-        threading.Thread(target=study, args=(oid,), daemon=True).start()
+        stop.spawn("agent", study, oid)
     elif status == "submitted":
         _say(f"Noted: you submitted clips to **{name}**. Payouts usually follow the campaign's review period; tell me when you get paid" +
              (f" (the pages say: {o['playbook'].get('payout_timing')})" if o["playbook"].get("payout_timing") else "") + ".", {"opportunities": [oid]})

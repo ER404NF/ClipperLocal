@@ -94,10 +94,26 @@ The same steps by hand, if you prefer:
    browser profile, so the logins stay saved.
 4. **Phone**: plug in the Android phone, turn on *Developer options → USB debugging*, accept the prompt, install
    **Edits** and Instagram and log in. Then set up the phone's Tailscale exit node (see the Italy box README).
-5. **config.yaml** (in the install folder; copy it from `config.example.yaml`): Twitch keys (free, at
-   dev.twitch.tv/console/apps) and the **streamers** whose clipping campaigns you joined, with each campaign's credit
-   line. The crew only clips listed streamers.
-6. **AI models**: check that the model is installed.
+5. **Twitch**: on **Setup check**, paste your Twitch Client ID and secret (free, at dev.twitch.tv/console/apps).
+   Keys are saved per PC.
+6. **Find videos**: add the **streamers** whose clipping campaigns you joined, with each campaign's credit line. The
+   crew only clips listed streamers. The same page shows their live streams, clips and past streams, and takes pasted
+   links.
+7. **AI models**: check that the model is installed.
+
+### Fury browser (where accounts are posted from)
+The installer also installs [Fury](https://github.com/furyteamtop/fury-antidetect-browser), a separate open-source
+anti-detect browser (version 0.9.3, checked against its published checksum; its Windows installer is not code-signed).
+Once on each PC: open Fury, sign in to your team server if you have one, turn on **Settings > Data > Local API**, and for
+shared profiles allow them on Fury's AI assistants screen. Then on ClipperLocal's **Browser** page choose a profile for
+each account (a profile named exactly like the account, such as `tiktok:main`, is picked automatically). Posting from an
+account only happens in its Fury profile. Set each profile's proxy in Fury.
+
+**Updates:** when a newer version is published, a bar appears at the top of the app. **Update and restart** downloads it,
+installs it over the current one and reopens the app.
+
+**Stop:** while the Agent or the crew is working, a **Stop** button (or the Esc key) appears in their chat. Press it,
+then send your correction. Text you have typed but not sent is kept while the app is open.
 
 ## Finding campaigns and getting paid
 The **Agent** has its own browser and looks for clipping campaigns by itself (once a day, or press **Find campaigns now**

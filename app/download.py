@@ -1,15 +1,44 @@
 """Downloads clips/VOD sections and records live streams with yt-dlp."""
+import os
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
+
+from .stop import Stopped
 
 
 def _ytdlp() -> list[str]:
     return [sys.executable, "-m", "yt_dlp"]
 
 
-def fetch(url: str, kind: str, out_dir: Path, options: dict) -> Path:
+def _kill_tree(p: subprocess.Popen):
+    """yt-dlp starts ffmpeg for live recordings: both have to go."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+    else:
+        os.killpg(p.pid, signal.SIGKILL)
+    p.wait()
+
+
+def _run(cmd: list[str], should_stop) -> subprocess.CompletedProcess:
+    if should_stop is None:
+        return subprocess.run(cmd, capture_output=True, text=True)
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
+        p = subprocess.Popen(cmd, stdout=log, stderr=log, start_new_session=os.name != "nt")
+        while p.poll() is None:
+            if should_stop():
+                _kill_tree(p)
+                raise Stopped()
+            time.sleep(0.3)
+        log.seek(0)
+        return subprocess.CompletedProcess(cmd, p.returncode, "", log.read())
+
+
+def fetch(url: str, kind: str, out_dir: Path, options: dict, should_stop=None) -> Path:
     """kind: clip | vod | live | file.
     options: vod -> start/end (seconds) ; live -> minutes."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -36,7 +65,12 @@ def fetch(url: str, kind: str, out_dir: Path, options: dict) -> Path:
         cmd += ["--downloader", "ffmpeg", "--downloader-args", f"ffmpeg:-t {minutes * 60}"]
     cmd.append(url)
 
-    p = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        p = _run(cmd, should_stop)
+    except Stopped:
+        for partial in out_dir.glob("source*"):  # a half video must not be mistaken for a finished one on Retry
+            partial.unlink(missing_ok=True)
+        raise
     if not target.exists():
         # yt-dlp sometimes picks another extension
         found = sorted(out_dir.glob("source.*"))

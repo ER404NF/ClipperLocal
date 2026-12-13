@@ -8,11 +8,12 @@ refuses any tool outside that agent's job."""
 import json
 import re
 import threading
+import time
 from datetime import datetime
 
 import requests
 
-from . import brain, config, db
+from . import brain, config, db, stop
 
 ROLES = {
     "agent": {"name": "Agent", "team": "manager", "room": "agent",
@@ -53,6 +54,8 @@ use the handoff tool so they get the request. Never pretend to do another agent'
 
 Rules:
 - Never invent facts, numbers, clips, posts or results. Only report what tools returned. If unsure, say so or check.
+- When something in the app doesn't work, or the operator asks why, call setup_check and tell them exactly which page to open and
+  what to do there, step by step. You guide them; you never change their keys, settings or accounts yourself.
 - Ask one short question when a request is unclear instead of guessing.
 - Keep messages short and practical, like a teammate in a group chat. Answer in the operator's language.
 - When you learn something useful for the future, save it with brain_learn.
@@ -89,6 +92,23 @@ def _history(room: str, me: str, limit: int = 30) -> list[dict]:
     return msgs
 
 
+def _fit(msgs: list[dict], budget: int) -> list[dict]:
+    """Drops the oldest messages until the rest fits the model's memory. Otherwise Ollama silently cuts the start of the
+    prompt, which is where the agent's job and tools are."""
+    size = lambda m: len(m.get("content") or "") + len(json.dumps(m.get("tool_calls") or []))
+    last_user = max((i for i, m in enumerate(msgs) if m["role"] == "user"), default=0)
+    total, start = sum(map(size, msgs)), 0
+    while total > budget and start < last_user:
+        total -= size(msgs[start])
+        start += 1
+    out = msgs[start:]
+    while out and out[0]["role"] == "tool":
+        out.pop(0)
+    if total > budget:  # one turn with huge tool results: shorten those
+        out = [{**m, "content": m["content"][:800]} if m["role"] == "tool" else m for m in out]
+    return out
+
+
 def model_for(role: str | None = None, cfg: dict | None = None) -> tuple[str, int]:
     t = (cfg or config.load())["team"]
     return t["model"], int(t.get("ctx") or 12288)
@@ -99,7 +119,7 @@ def call_model(messages: list, tools: list | None = None, json_mode: bool = Fals
     cfg = config.load()
     url = (cfg.get("llm") or {}).get("ollama_url", "http://127.0.0.1:11434")
     model, ctx = model_for(role, cfg)
-    body = {"model": model, "messages": messages, "stream": False, "think": False, "keep_alive": "10m",
+    body = {"model": model, "messages": messages, "stream": stop.in_job(), "think": False, "keep_alive": "10m",
             "options": {"temperature": temperature, "num_ctx": ctx}}
     if tools:
         body["tools"] = [{"type": "function", "function": t} for t in tools]
@@ -107,17 +127,61 @@ def call_model(messages: list, tools: list | None = None, json_mode: bool = Fals
         body["format"] = "json"
     if images:
         body["messages"] = messages[:-1] + [{**messages[-1], "images": images}]
-    r = requests.post(f"{url}/api/chat", json=body, timeout=900)
+    stop.check()
+    m = _chat_stoppable(url, body, model) if stop.in_job() else _post_chat(url, body, model).json()["message"]
+    m["content"] = re.sub(r"<think>.*?</think>", "", m.get("content") or "", flags=re.S).strip()
+    return m
+
+
+def _post_chat(url: str, body: dict, model: str):
+    stream = bool(body.get("stream"))
+    r = requests.post(f"{url}/api/chat", json=body, timeout=900, stream=stream)
     if r.status_code == 400 and "think" in r.text:
         body.pop("think")
-        r = requests.post(f"{url}/api/chat", json=body, timeout=900)
+        r = requests.post(f"{url}/api/chat", json=body, timeout=900, stream=stream)
     if r.status_code == 404 and "not found" in r.text:
         raise RuntimeError(f"The AI model '{model}' isn't downloaded yet. Open Models and press Download.")
     if r.status_code >= 400:
         raise RuntimeError(f"Ollama error {r.status_code}: {r.text[:300]}")
-    m = r.json()["message"]
-    m["content"] = re.sub(r"<think>.*?</think>", "", m.get("content") or "", flags=re.S).strip()
-    return m
+    return r
+
+
+def _chat_stoppable(url: str, body: dict, model: str) -> dict:
+    """Same answer as a plain call, but Stop returns at once and closes the connection, which makes Ollama stop writing."""
+    out: dict = {}
+    abandon, done = threading.Event(), threading.Event()
+
+    def read():
+        try:
+            r = _post_chat(url, body, model)
+            msg = {"role": "assistant", "content": "", "tool_calls": []}
+            with r:
+                for line in r.iter_lines():
+                    if abandon.is_set():
+                        return
+                    if not line:
+                        continue
+                    chunk = json.loads(line)
+                    if chunk.get("error"):
+                        raise RuntimeError(f"Ollama error: {str(chunk['error'])[:300]}")
+                    part = chunk.get("message") or {}
+                    msg["content"] += part.get("content") or ""
+                    msg["tool_calls"] += part.get("tool_calls") or []
+            out["message"] = msg
+        except BaseException as e:  # noqa: BLE001 - handed to the caller below
+            out["error"] = e
+        finally:
+            done.set()
+
+    threading.Thread(target=read, daemon=True).start()
+    while not done.wait(0.2):
+        if stop.requested():
+            abandon.set()
+            raise stop.Stopped()
+    stop.check()
+    if "error" in out:
+        raise out["error"]
+    return out["message"]
 
 
 def ask_json(system: str, user: str, images: list | None = None, role: str | None = None) -> dict:
@@ -137,12 +201,15 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
         db.add_chat("user", user_text, room=room)
     schemas = tools.schemas_for(role)
     for _ in range(max_steps):
+        stop.check()
         query = user_text or (db.one("SELECT content FROM chat WHERE room=? ORDER BY id DESC LIMIT 1", (room,)) or {}).get("content", "")
         sys = SYSTEM.format(name=r["name"], job=r["job"], refuses=r["refuses"],
                             extra_rules=AGENT_RULES if role == "agent" else "",
                             now=datetime.now().strftime("%Y-%m-%d %H:%M"), brain=brain.context_for(query or r["job"]))
         extra = tools.context_for(role)
-        msgs = [{"role": "system", "content": sys + ("\n\nCurrent state:\n" + extra if extra else "")}] + _history(room, role)
+        system = sys + ("\n\nCurrent state:\n" + extra if extra else "")
+        room_for_history = int(model_for(role)[1] * 3.3) - len(system) - len(json.dumps(schemas)) - 3000
+        msgs = [{"role": "system", "content": system}] + _fit(_history(room, role), room_for_history)
         try:
             m = call_model(msgs, schemas, role=role)
         except requests.ConnectionError:
@@ -157,7 +224,7 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
             db.add_chat("assistant", m["content"] or "(no answer)", room=room, author=r["name"])
             return
         db.add_chat("assistant", m["content"], {"tool_calls": calls}, room=room, author=r["name"])
-        for tc in calls:
+        for i, tc in enumerate(calls):
             fn = tc.get("function", {})
             name, args = fn.get("name", ""), fn.get("arguments") or {}
             if isinstance(args, str):
@@ -165,7 +232,14 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
                     args = json.loads(args)
                 except Exception:
                     args = {}
-            result, extra_data = tools.run(role, name, dict(args))
+            try:
+                stop.check()
+                result, extra_data = tools.run(role, name, dict(args))
+            except stop.Stopped:  # every tool call needs an answer, or the next turn's history is broken
+                for left in calls[i:]:
+                    db.add_chat("tool", json.dumps({"error": "the operator pressed Stop"}),
+                                {"name": left.get("function", {}).get("name", ""), "stopped": True}, room=room, author=r["name"])
+                raise
             db.add_chat("tool", json.dumps(result, default=str), {"name": name, "args": args, **extra_data},
                         room=room, author=r["name"])
     db.add_chat("assistant", "I stopped after several steps. Tell me what to do next.", room=room, author=r["name"])
@@ -187,11 +261,26 @@ def say(room: str, text: str) -> int:
     first = db.add_chat("user", text, room=room)
     role = pick_responder(room, text)
 
-    def go():
-        with _room_locks[room]:
-            run(role, None, room=room)
-    threading.Thread(target=go, daemon=True).start()
+    answer(room, role)
     return first
+
+
+def answer(room: str, role: str):
+    """The agent takes its turn in the background (one at a time per room); Stop can interrupt it."""
+    def go():
+        while not _room_locks[room].acquire(timeout=0.2):
+            stop.check()
+        try:
+            run(role, None, room=room)
+        finally:
+            _room_locks[room].release()
+    stop.spawn(room, go)
+
+
+def wait_idle(room: str, seconds: float):
+    end = time.time() + seconds
+    while stop.busy(room) and time.time() < end:
+        time.sleep(0.1)
 
 
 def post(role: str, text: str, data: dict | None = None, room: str | None = None) -> int:
