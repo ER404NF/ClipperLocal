@@ -1,6 +1,7 @@
 """Finding and clipping: the streamer list, searches that reach smaller streamers, and clear reasons when there's nothing.
 Twitch is faked; no network."""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -137,6 +138,7 @@ def test_a_new_key_does_not_reuse_the_old_token(monkeypatch):
     assert len(calls) == 2 and h["Authorization"] == "Bearer t2"
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 def test_captions_read_the_sound_without_pyav(tmp_path):
     video = tmp_path / "v.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "aac", str(video)], check=True)

@@ -54,7 +54,7 @@ jobs:
         shell: bash
         run: |
           gh release download --repo astral-sh/uv --pattern 'uv-x86_64-pc-windows-msvc.zip' --output uv.zip
-          unzip -o -q uv.zip -d uv_tmp
+          7z x -y -bso0 -ouv_tmp uv.zip
           cp "$(find uv_tmp -name uv.exe | head -1)" installer/uv.exe
           ./installer/uv.exe --version
 
