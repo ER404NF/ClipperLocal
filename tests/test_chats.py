@@ -1,13 +1,16 @@
 """Saved chats: a new chat keeps the old ones, deleting is by hand, and an answer lands in the chat that asked."""
 import os
+import sys
 import tempfile
 import time
+from pathlib import Path
 
-os.environ.setdefault("CLIPPERLOCAL_DATA", tempfile.mkdtemp())
+os.environ.setdefault("CLIPPERLOCAL_DATA", tempfile.mkdtemp(prefix="clipperlocal_test_"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fastapi.testclient import TestClient
+from fastapi.testclient import TestClient  # noqa: E402
 
-from app import db, discover, server, stop, team, tools, config
+from app import config, discover, server, stop, team, tools  # noqa: E402
 
 client = TestClient(server.app)
 
