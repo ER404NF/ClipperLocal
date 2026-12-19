@@ -218,8 +218,9 @@ def get_settings():
 
 
 # ------------------------------------------------------------------ chat rooms
-def _chat_rows(room: str, after: int = 0):
-    rows = db.rows("SELECT * FROM chat WHERE room=? AND id>? ORDER BY id", (room, after))
+def _chat_rows(room: str, after: int = 0, thread: int = 0):
+    rows = db.rows("SELECT * FROM chat WHERE room=? AND thread=? AND id>? ORDER BY id",
+                   (room, thread or db.current_thread(room), after))
     actions = {a["id"]: a for a in db.rows("SELECT * FROM actions")}
     for r in rows:
         r["data"] = json.loads(r["data"] or "{}")
@@ -231,19 +232,23 @@ def _chat_rows(room: str, after: int = 0):
 
 
 @app.get("/api/chat")
-def get_chat(room: str = "agent", after: int = 0):
-    return _chat_rows(room, after)
+def get_chat(room: str = "agent", after: int = 0, thread: int = 0):
+    return _chat_rows(room, after, thread)
 
 
 class Msg(BaseModel):
     text: str
     room: str = "agent"
+    thread: int = 0
 
 
 @app.post("/api/chat")
 def post_chat(m: Msg):
     if m.room not in team.TEAM_OF_ROOM or not m.text.strip():
         raise HTTPException(400, "bad room or empty message")
+    if m.thread:
+        _thread(m.thread, m.room)
+        db.open_thread(m.thread)
     first = team.say(m.room, m.text.strip())
     return {"ok": True, "id": first}
 
@@ -274,9 +279,45 @@ def stop_chat(room: str = "agent"):
     return {"ok": True, "stopped": True, "videos": videos}
 
 
-@app.delete("/api/chat")
-def clear_chat(room: str = "agent"):
-    db.q("DELETE FROM chat WHERE room=?", (room,))
+def _thread(tid: int, room: str = "") -> dict:
+    t = db.one("SELECT * FROM threads WHERE id=?", (tid,))
+    if not t or (room and t["room"] != room):
+        raise HTTPException(404, "That chat was deleted.")
+    return t
+
+
+@app.get("/api/chat/threads")
+def chat_threads(room: str = "agent"):
+    if room not in db.THREADED:
+        raise HTTPException(400, "bad room")
+    return db.threads(room)
+
+
+@app.post("/api/chat/threads")
+def new_chat(room: str = "agent"):
+    """A new empty chat. The old ones stay until the operator deletes them."""
+    if room not in db.THREADED:
+        raise HTTPException(400, "bad room")
+    empty = db.one("SELECT id FROM threads t WHERE room=? AND NOT EXISTS (SELECT 1 FROM chat WHERE thread=t.id) LIMIT 1", (room,))
+    tid = empty["id"] if empty else db.new_thread(room)
+    db.open_thread(tid)
+    return {"id": tid}
+
+
+@app.post("/api/chat/threads/{tid}/open")
+def open_chat(tid: int):
+    _thread(tid)
+    db.open_thread(tid)
+    return {"ok": True}
+
+
+@app.delete("/api/chat/threads/{tid}")
+def delete_chat(tid: int):
+    t = _thread(tid)
+    if team.running_thread.get(t["room"]) == tid:  # don't leave the agent answering a chat that is gone
+        stop.request(t["room"])
+        team.wait_idle(t["room"], 3)
+    db.delete_thread(tid)
     return {"ok": True}
 
 
@@ -417,9 +458,14 @@ def add_source(s: NewSource):
             raise HTTPException(400, f"'{streamer}' isn't on your streamer list. Add them on the Find videos page first.")
         if kind == "live":
             minutes = minutes or 20
-    sid = db.add_source(url, kind, streamer, s.title, {"start": s.start, "end": s.end, "minutes": minutes})
+    start, end, part = s.start, s.end, ""
+    if kind == "vod":
+        start, end = discover.vod_window(url, start, end)
+        if end is not None:
+            part = f"{discover.clock(start or 0)} to {discover.clock(end)}"
+    sid = db.add_source(url, kind, streamer, s.title, {"start": start, "end": end, "minutes": minutes})
     pipeline.submit(pipeline.process_source, sid)
-    return {"id": sid, "streamer": streamer, "kind": kind}
+    return {"id": sid, "streamer": streamer, "kind": kind, "part": part}
 
 
 @app.get("/api/sources")

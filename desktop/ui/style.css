@@ -112,6 +112,14 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: h
 .composer-in { max-width: 900px; margin: 0 auto; }
 .composer .box { border: 1px solid var(--line4); background: var(--surf); border-radius: 12px; padding: 10px 10px 10px 14px; display: flex; gap: 10px; align-items: flex-end; }
 .composer textarea { flex: 1; background: transparent; border: 0; outline: none; min-height: 24px; max-height: 160px; padding: 4px 0; }
+.sendbtn.stopping { background: var(--paper); }
+.chatlist { width: 190px; flex: none; border-right: 1px solid var(--line); padding: 14px 8px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
+.chatrow { display: flex; align-items: center; border-radius: 8px; }
+.chatrow.on { background: var(--surf2); }
+.chatname { flex: 1; min-width: 0; background: none; border: 0; color: var(--paper); text-align: left; padding: 6px 8px; display: flex; flex-direction: column; cursor: pointer; }
+.chatname span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.chatdel { background: none; border: 0; color: var(--paper); opacity: .45; padding: 6px 8px; cursor: pointer; }
+.chatdel:hover, .chatdel:focus-visible { opacity: 1; color: var(--bad); }
 .sendbtn { width: 34px; height: 34px; border-radius: 8px; border: 0; background: var(--accent); color: var(--ink); display: flex; align-items: center; justify-content: center; }
 
 /* pipeline + clips */

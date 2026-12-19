@@ -1,5 +1,5 @@
 // Work pages: Agent, Production crew, Edit & review, Pipeline, Clips.
-import { $, $$, API, api, av, clearDrafts, esc, guard, header, keepDrafts, num, post, saveDraft, reveal, state, stepRow, toast } from "./core.js";
+import { $, $$, API, ago, api, av, clearDrafts, esc, guard, header, keepDrafts, num, post, saveDraft, reveal, state, stepRow, toast } from "./core.js";
 import { chatRoom } from "./components.js";
 
 const STAGES = [["finding", "1 · Finding"], ["clipping", "2 · Clipping"], ["editing", "3 · Editing"], ["publishing", "4 · Publishing"]];
@@ -9,15 +9,43 @@ const stClass = (s) => (s === "error" || s === "failed" ? "bad-t" : s === "poste
 // ------------------------------------------------------------------ Agent
 export const agent = {
   render(el) {
-    el.innerHTML = header("Agent", `Runs on this computer · ${esc(state.status?.model || "")} via Ollama`, `<button class="btn" data-clear>New chat</button>`) +
-      `<div class="page"><div class="split" style="height:100%"><section class="main" data-room style="height:100%"></section>
+    el.innerHTML = header("Agent", `Runs on this computer · ${esc(state.status?.model || "")} via Ollama`, `<button class="btn" data-new>New chat</button>`) +
+      `<div class="page"><div class="split" style="height:100%"><aside class="chatlist" aria-label="Your chats" data-chats></aside><section class="main" data-room style="height:100%"></section>
        <aside class="sidepanel" aria-label="Live pipeline"><div class="row"><b>Pipeline</b><span class="dot" style="background:var(--ok)"></span><span class="small sub">live</span><a href="#/pipeline" class="small" style="margin-left:auto">Open board</a></div>
        <div data-mini class="col"></div>
        <div style="border-top:1px solid var(--line);padding-top:14px" class="col"><div class="row"><b>Needs review</b><a href="#/clips" class="small" style="margin-left:auto">All</a></div><div data-review class="col"></div></div></aside></div></div>`;
-    chatRoom($("[data-room]", el), "agent", { placeholder: "Ask the agent anything, or tell it what you want the crews to do…",
-      suggestions: ["What's the status?", "What did the crew post today?", "Ask the crew to hunt today's best clips", "Remember: kaicenat clips do best at 19:00"] });
-    $("[data-clear]", el).onclick = async () => { await guard(async () => { await post("/api/chat/stop?room=agent"); await api("/api/chat?room=agent", { method: "DELETE" }); }); agent.render(el); };
+    $("[data-new]", el).onclick = async () => { await guard(() => post("/api/chat/threads")); agent.render(el); };
+    $("[data-chats]", el).onclick = async (e) => {
+      const t = e.target.closest("button"); if (!t) return;
+      if (t.dataset.open) { await guard(() => post(`/api/chat/threads/${t.dataset.open}/open`)); agent.render(el); }
+      if (t.dataset.del) {
+        if (!confirm(`Delete the chat “${t.dataset.title}”? This can't be undone.`)) return;
+        await guard(() => api(`/api/chat/threads/${t.dataset.del}`, { method: "DELETE" })); agent.render(el);
+      }
+    };
+    this.open(el);
     this.refresh(el);
+  },
+  async open(el) {
+    const chats = await this.chats(el);
+    const holder = $("[data-room]", el);
+    if (!chats || !holder?.isConnected) return;
+    const room = document.createElement("div");  // a fresh element, so the old chat's listeners go with it
+    room.style.height = "100%";
+    holder.replaceChildren(room);
+    chatRoom(room, "agent", { thread: chats.find((c) => c.current)?.id, onSent: () => this.chats(el),
+      placeholder: "Ask the agent anything, or tell it what you want the crews to do…",
+      suggestions: ["What's the status?", "What did the crew post today?", "Ask the crew to hunt today's best clips", "Remember: kaicenat clips do best at 19:00"] });
+  },
+  async chats(el) {
+    const ticket = (this.ticket = (this.ticket || 0) + 1);
+    const chats = await api("/api/chat/threads");
+    const box = $("[data-chats]", el);
+    if (!box || ticket !== this.ticket) return null;
+    box.innerHTML = `<b class="small">Chats</b>` + chats.map((c) => `<div class="chatrow ${c.current ? "on" : ""}">
+      <button type="button" class="chatname" data-open="${c.id}" ${c.current ? 'aria-current="true"' : ""} title="${esc(c.title)}"><span>${esc(c.title)}</span><span class="small sub">${ago(c.last_at)}</span></button>
+      <button type="button" class="chatdel" data-del="${c.id}" data-title="${esc(c.title)}" aria-label="Delete chat ${esc(c.title)}" title="Delete this chat">✕</button></div>`).join("");
+    return chats;
   },
   async refresh(el) {
     const b = await api("/api/board");

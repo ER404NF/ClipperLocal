@@ -1,6 +1,6 @@
 // Campaigns: what the Agent found with its own browser, and where each one stands. You apply; the Agent explains
 // the next steps and the crew clips. The same cards also appear in the Agent chat. (Backend: app/opps.py)
-import { $, $$, TAURI, api, esc, guard, header, invoke, post, toast } from "./core.js";
+import { $, $$, api, esc, guard, header, openLink, post, toast } from "./core.js";
 
 const STATUS = { found: "New", interested: "Interested", applied: "Applied", active: "Accepted · clipping", submitted: "Clips submitted",
   paid: "Paid", rejected: "Not accepted", expired: "Expired", dismissed: "Dismissed" };
@@ -13,7 +13,7 @@ const ACTIONS = {
   submitted: [["paid", "I got paid", "pri"]],
 };
 
-const openPage = (url) => (TAURI ? guard(() => invoke("open_external", { url })) : window.open(url, "_blank", "noopener"));
+const openPage = openLink;
 
 export function oppCard(o) {
   const [cc, ct] = CONF[o.confidence] || CONF.low;

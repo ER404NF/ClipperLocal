@@ -2,6 +2,7 @@
 
 Each chat room is a scope. Pressing Stop raises that room's counter; every job started before the press sees it at its
 next check and unwinds (locks and browsers are released by the usual `finally` blocks)."""
+import contextvars
 import threading
 
 SCOPES = ("agent", "production")
@@ -82,6 +83,7 @@ def spawn(scope: str | None, fn, *args, **kwargs) -> threading.Thread:
             _local.job = None
             with _lock:
                 _running[scope] -= 1
-    t = threading.Thread(target=run, daemon=True)
+    # the job keeps the caller's context (which chat it belongs to)
+    t = threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True)
     t.start()
     return t

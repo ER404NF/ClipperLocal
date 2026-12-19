@@ -31,6 +31,7 @@ ROLES = {
 BY_NAME = {r["name"].lower(): k for k, r in ROLES.items()}
 TEAM_OF_ROOM = {"agent": ["agent"], "production": ["clipper_a", "clipper_b"]}
 _room_locks = {room: threading.Lock() for room in TEAM_OF_ROOM}
+running_thread: dict[str, int] = {}  # room -> the chat the current turn is answering
 
 AGENT_RULES = """
 Campaigns:
@@ -68,7 +69,8 @@ From the brain:
 
 
 def _history(room: str, me: str, limit: int = 30) -> list[dict]:
-    rows = db.rows("SELECT * FROM (SELECT * FROM chat WHERE room=? ORDER BY id DESC LIMIT ?) ORDER BY id", (room, limit))
+    rows = db.rows("SELECT * FROM (SELECT * FROM chat WHERE room=? AND thread=? ORDER BY id DESC LIMIT ?) ORDER BY id",
+                   (room, db.thread_of(room), limit))
     msgs = []
     for r in rows:
         data = json.loads(r["data"] or "{}")
@@ -202,7 +204,7 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
     schemas = tools.schemas_for(role)
     for _ in range(max_steps):
         stop.check()
-        query = user_text or (db.one("SELECT content FROM chat WHERE room=? ORDER BY id DESC LIMIT 1", (room,)) or {}).get("content", "")
+        query = user_text or (db.one("SELECT content FROM chat WHERE room=? AND thread=? ORDER BY id DESC LIMIT 1", (room, db.thread_of(room))) or {}).get("content", "")
         sys = SYSTEM.format(name=r["name"], job=r["job"], refuses=r["refuses"],
                             extra_rules=AGENT_RULES if role == "agent" else "",
                             now=datetime.now().strftime("%Y-%m-%d %H:%M"), brain=brain.context_for(query or r["job"]))
@@ -267,12 +269,17 @@ def say(room: str, text: str) -> int:
 
 def answer(room: str, role: str):
     """The agent takes its turn in the background (one at a time per room); Stop can interrupt it."""
+    thread = db.thread_of(room)  # the chat that asked: the answer goes there even if the operator opens another one
+
     def go():
+        db.chat_thread.set(thread)
         while not _room_locks[room].acquire(timeout=0.2):
             stop.check()
+        running_thread[room] = thread
         try:
             run(role, None, room=room)
         finally:
+            running_thread.pop(room, None)
             _room_locks[room].release()
     stop.spawn(room, go)
 

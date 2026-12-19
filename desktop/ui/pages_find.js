@@ -1,8 +1,15 @@
 // Find videos: the streamers the crew may clip, what's on Twitch right now, and a box to paste a link.
-import { $, $$, ICON, api, clearDrafts, esc, guard, header, num, post, state, toast } from "./core.js";
+import { $, $$, ICON, api, clearDrafts, esc, guard, header, num, openLink, post, state, toast } from "./core.js";
 
 const WHAT = [["clips", "Clips"], ["live", "Live now"], ["vods", "Past streams"]];
 const FROM = { file: "config.yaml", app: "", campaign: "campaign" };
+// "90", "1:30" (h:mm) or "1:30:00" -> seconds; "" -> null; anything else -> NaN
+const seconds = (t) => {
+  t = t.trim(); if (!t) return null;
+  if (!/^\d+(:\d{1,2}){0,2}$/.test(t)) return NaN;
+  const p = t.split(":").map(Number);
+  return p.length === 1 ? p[0] * 60 : p[0] * 3600 + p[1] * 60 + (p[2] || 0);
+};
 const busyText = (s) => ({ queued: "waiting", downloading: "downloading", transcribing: "transcribing", finding: "finding moments", rendering: "rendering" }[s] || s);
 
 export const find = {
@@ -18,6 +25,7 @@ export const find = {
         <section class="card pad col"><b>Paste a link</b>
           <form class="row" data-link><label class="sr" for="ln-url">Link</label><input id="ln-url" data-draft="find:url" placeholder="Twitch clip, VOD or channel, Kick or YouTube link" style="flex:3 1 320px">
             <label class="sr" for="ln-who">Streamer</label><select id="ln-who" data-linkwho style="flex:1 1 160px"></select><button class="btn pri">Clip this</button></form>
+          <div class="small sub">A past stream is cut 30 minutes at a time. To pick the part, copy the link with its time (Twitch: Share, then tick the time).</div>
           <div data-jobs class="col small"></div></section>
         <section class="card pad col"><div class="row"><b>Browse Twitch</b><div class="seg" role="tablist" data-what>${WHAT.map(([v, l]) => `<button role="tab" type="button" aria-selected="${v === this.what}" data-w="${v}">${l}</button>`).join("")}</div>
             <label class="sr" for="br-who">Whose videos</label><select id="br-who" data-who></select><button class="btn" data-search>Search</button></div>
@@ -68,8 +76,11 @@ export const find = {
       ${v.thumb ? `<img src="${esc(v.thumb)}" alt="" loading="lazy" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px;background:var(--thumb)">` : ""}
       <b class="small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v.title)}">${esc(v.title || "(no title)")}</b>
       <div class="row small sub"><span>${esc(v.streamer)}</span><span style="margin-left:auto">${v.kind === "live" ? `${num(v.viewers)} watching` : v.kind === "clip" ? `${num(v.viewers)} views · ${Math.round(v.duration)}s` : esc(v.duration)}</span></div>
-      ${v.listed ? `<button type="button" class="btn sm pri" data-clip="${i}">${ICON.file}${v.kind === "live" ? "Record 20 min and clip" : "Clip this"}</button>`
-        : `<button type="button" class="btn sm" data-addfound="${esc(v.streamer)}">Add ${esc(v.streamer)} to my list</button>`}</div>`;
+      ${v.listed && v.kind === "vod" ? `<div class="row small" style="gap:6px;flex-wrap:nowrap"><label class="sr" for="from-${i}">Start at (hours:minutes)</label><input id="from-${i}" data-from="${i}" placeholder="start h:mm" style="width:84px;height:28px">
+        <label class="sr" for="len-${i}">How much</label><select id="len-${i}" data-len="${i}" style="height:28px;padding:0 6px"><option value="15">15 min</option><option value="30" selected>30 min</option><option value="60">60 min</option></select></div>` : ""}
+      <div class="row" style="gap:6px"><button type="button" class="btn sm" data-watch="${i}">Watch</button>
+      ${v.listed ? `<button type="button" class="btn sm pri" data-clip="${i}">${ICON.file}${v.kind === "live" ? "Record 20 min and clip" : v.kind === "vod" ? "Clip this part" : "Clip this"}</button>`
+        : `<button type="button" class="btn sm" data-addfound="${esc(v.streamer)}">Add ${esc(v.streamer)} to my list</button>`}</div></div>`;
     box.innerHTML = res.notes.map((n) => `<div class="small ${res.failed ? "bad-t" : "warn-t"}">${esc(n)}</div>`).join("") +
       (res.items.length ? `<div style="display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))">${res.items.map(card).join("")}</div>`
         : res.notes.length ? "" : `<div class="small sub">Nothing found.</div>`);
@@ -94,11 +105,18 @@ export const find = {
       if (t.dataset.remove) { if (await guard(() => api(`/api/streamers/${encodeURIComponent(t.dataset.remove)}`, { method: "DELETE" }))) { await this.load(el); this.search(el); } }
       if (t.dataset.stopsrc) { await guard(() => post(`/api/sources/${t.dataset.stopsrc}/stop`)); await this.jobs(el); }
       if (t.dataset.retrysrc) { await guard(() => post(`/api/sources/${t.dataset.retrysrc}/retry`)); await this.jobs(el); }
+      if (t.dataset.watch != null) openLink(this.items[+t.dataset.watch].url);
       if (t.dataset.clip != null) {
-        const v = this.items[+t.dataset.clip];
+        const v = this.items[+t.dataset.clip], body = { url: v.url, kind: v.kind, streamer: v.streamer, title: v.title };
+        if (v.kind === "vod") {
+          const start = seconds($(`[data-from="${t.dataset.clip}"]`, el).value);
+          if (Number.isNaN(start)) return toast("Write the start as hours:minutes, for example 1:30");
+          body.start = start || 0;
+          body.end = body.start + 60 * $(`[data-len="${t.dataset.clip}"]`, el).value;
+        }
         t.disabled = true;
-        const r = await guard(() => post("/api/sources", { url: v.url, kind: v.kind, streamer: v.streamer, title: v.title }));
-        if (r) { toast("Added. It downloads and gets cut into clips; watch it above."); await this.jobs(el); } else t.disabled = false;
+        const r = await guard(() => post("/api/sources", body));
+        if (r) { toast(`Added${r.part ? ` (${r.part} of the stream)` : ""}. It downloads and gets cut into clips; watch it above.`); await this.jobs(el); } else t.disabled = false;
       }
     });
     el.addEventListener("change", (e) => { if (e.target.matches("[data-who]")) { this.who = e.target.value; this.search(el); } });
@@ -111,7 +129,7 @@ export const find = {
       if (e.target.matches("[data-link]")) {
         const url = $("#ln-url", el).value.trim(); if (!url) return toast("Paste a link first");
         const r = await guard(() => post("/api/sources", { url, streamer: $("[data-linkwho]", el).value }));
-        if (r) { clearDrafts(e.target); toast(`Added a ${r.kind} from ${r.streamer}.`); await this.jobs(el); }
+        if (r) { clearDrafts(e.target); toast(`Added a ${r.kind} from ${r.streamer}${r.part ? `, ${r.part} of the stream` : ""}.`); await this.jobs(el); }
       }
     });
   },
