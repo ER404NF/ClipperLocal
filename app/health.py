@@ -285,10 +285,22 @@ def check_italy(cfg):
 
 def check_twitch(cfg):
     tw = cfg.get("twitch") or {}
+    problem = "Without Twitch keys the crew can't search for live streams or clips (you can still paste links)."
     if tw.get("client_id") and tw.get("client_secret"):
-        return _item("twitch", "recommended", "Twitch keys (finding streams)", True, "keys saved on this PC")
+        saved = f"keys saved on this PC (Client ID ends in …{str(tw['client_id'])[-4:]})"
+        try:
+            discover._headers(cfg)  # asks Twitch for a token (kept until it expires)
+        except requests.HTTPError as e:
+            if getattr(e.response, "status_code", 0) in (400, 401, 403):  # saved but refused is not "set up"
+                problem = "Twitch refuses the saved keys. Make a new secret on the Twitch developer page and paste both again."
+            else:
+                return _item("twitch", "recommended", "Twitch keys (finding streams)", True, saved + "; couldn't check them right now")
+        except requests.RequestException:
+            return _item("twitch", "recommended", "Twitch keys (finding streams)", True, saved + "; couldn't check them right now")
+        else:
+            return _item("twitch", "recommended", "Twitch keys (finding streams)", True, saved + ", and Twitch accepts them")
     return _item("twitch", "recommended", "Twitch keys (finding streams)", False,
-                 problem="Without Twitch keys the crew can't search for live streams or clips (you can still paste links).",
+                 problem=problem,
                  fix={"kind": "input", "action": "twitch",
                       "fields": [{"key": "client_id", "label": "Client ID", "secret": False},
                                  {"key": "client_secret", "label": "Client secret", "secret": True}],

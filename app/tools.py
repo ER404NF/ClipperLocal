@@ -109,6 +109,12 @@ def context_for(role: str) -> str:
     cfg = config.load()
     tw = cfg.get("twitch") or {}
     ctx["twitch_connected"] = bool(tw.get("client_id") and tw.get("client_secret"))
+    ctx["twitch_access"] = (
+        "You have it. The app holds the Twitch key and uses it for you inside find_videos (live, clips, vods = past streams), "
+        "start_processing and start_hunt. You never see or need the key itself; never ask for it or say you lack it."
+        if role != "agent" and ctx["twitch_connected"] else
+        "Connected. The production crew uses it; hand video work to them." if ctx["twitch_connected"] else
+        "Not connected: the operator pastes the Twitch Client ID and secret on the Setup check page.")
     ctx["streamers_you_may_clip"] = discover.listed_names(cfg)[:30]
     broken = [i["label"] for i in health._cache["items"] if not i["ok"] and i["group"] != "optional"]
     if broken:
@@ -167,9 +173,14 @@ def queue(cfg, url, kind, streamer, title="", vod_from_min=None, vod_to_min=None
     opts = {"start": vod_from_min * 60 if vod_from_min is not None else None,
             "end": vod_to_min * 60 if vod_to_min is not None else None,
             "minutes": live_minutes or (20 if kind == "live" else None)}
+    part = {}
+    if kind == "vod":
+        opts["start"], opts["end"] = discover.vod_window(url, opts["start"], opts["end"])
+        if opts["end"] is not None:
+            part = {"part_of_stream": f"{discover.clock(opts['start'] or 0)} to {discover.clock(opts['end'])} (use vod_from_min/vod_to_min for another part)"}
     sid = db.add_source(url, kind, streamer.lower(), title, opts, crew=crew)
     pipeline.submit(pipeline.process_source, sid)
-    return {"queued_source_id": sid, "streamer": streamer, "kind": kind}
+    return {"queued_source_id": sid, "streamer": streamer, "kind": kind, **part}
 
 
 def clips_list(status="ready", limit=15):

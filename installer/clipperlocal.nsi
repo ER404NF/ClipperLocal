@@ -152,7 +152,7 @@ Section "ClipperLocal" SecMain
 
   !insertmacro Step "Python (1/4)" '"$INSTDIR\tools\uv.exe" python install 3.12'
   !insertmacro Step "Python environment (2/4)" '"$INSTDIR\tools\uv.exe" venv "$INSTDIR\.venv" --python 3.12 --allow-existing'
-  !insertmacro Step "Python packages (3/4, a few minutes)" '"$INSTDIR\tools\uv.exe" pip install --python "$INSTDIR\.venv\Scripts\python.exe" -r "$INSTDIR\requirements.txt"'
+  !insertmacro Step "Python packages (3/4, a few minutes)" '"$INSTDIR\tools\uv.exe" pip install --python "$INSTDIR\.venv\Scripts\python.exe" --upgrade-package yt-dlp -r "$INSTDIR\requirements.txt"'
 
   ; One admin prompt for the firewall rule (phone share) and Tailscale (Italy box). Saying No is fine.
   ; Not repeated on an update: the Setup check offers it if something is still missing.

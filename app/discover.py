@@ -1,7 +1,8 @@
 """Find live GTA 6 streams and top clips via the official Twitch API."""
+import re
 import time
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import requests
 
@@ -117,6 +118,28 @@ def identify(cfg, url: str) -> tuple[str, str]:
     if host == "kick.com" and parts:
         return ("vod" if len(parts) > 1 else "live"), config.clean_login(parts[0])
     return "vod", ""
+
+
+VOD_SECTION = 30 * 60  # seconds of a past stream cut when nobody says how much
+
+
+def vod_window(url: str, start: float | None, end: float | None) -> tuple[float | None, float | None]:
+    """Which part of a past stream to download. Past streams run for hours, so without an end it is VOD_SECTION long,
+    from `start`, else from the ?t=1h2m3s of a link copied at a moment, else from the beginning.
+    Other links (a YouTube video, say) are taken whole."""
+    u = urlparse(url)
+    host = (u.hostname or "").lower().removeprefix("www.").removeprefix("m.")
+    if not ((host == "twitch.tv" and u.path.startswith("/videos/")) or (host == "kick.com" and "/videos/" in u.path)):
+        return start, end
+    if start is None:
+        t = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", parse_qs(u.query).get("t", [""])[0])
+        start = sum(int(n or 0) * s for n, s in zip(t.groups(), (3600, 60, 1))) if t else 0
+    return start, end if end is not None and end > start else start + VOD_SECTION
+
+
+def clock(seconds: float) -> str:
+    s = int(seconds)
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
 def search(cfg, what: str, streamer: str = "", mine: bool = False) -> dict:

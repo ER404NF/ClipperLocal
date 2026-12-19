@@ -151,3 +151,18 @@ def test_update_is_offered_only_when_a_newer_release_exists(monkeypatch):
     assert not it["ok"] and it["fix"]["action"] == "update"
     health._rel["data"]["version"] = "0.5.0"
     assert health.check_update(config.load())["ok"]
+
+
+def test_saved_keys_that_twitch_refuses_are_not_shown_as_set_up(monkeypatch):
+    cfg = {"twitch": {"client_id": "abcd1234", "client_secret": "x"}}
+
+    def refuse(_cfg):
+        r = health.requests.Response()
+        r.status_code = 403
+        raise health.requests.HTTPError(response=r)
+    monkeypatch.setattr(health.discover, "_headers", refuse)
+    bad = health.check_twitch(cfg)
+    assert not bad["ok"] and "refuses" in bad["problem"] and bad["fix"]["action"] == "twitch"
+    monkeypatch.setattr(health.discover, "_headers", lambda c: {})
+    good = health.check_twitch(cfg)
+    assert good["ok"] and "1234" in str(good) and "abcd" not in str(good)

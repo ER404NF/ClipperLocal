@@ -19,6 +19,9 @@ export async function api(path, opts = {}) {
 export const post = (path, body = {}) => api(path, { method: "POST", body });
 export const invoke = (cmd, args) => (TAURI ? TAURI.invoke(cmd, args) : Promise.reject(new Error("desktop app only")));
 
+// Opens a web page in the PC's own browser (the desktop window can't open pages itself).
+export const openLink = (url) => (TAURI ? guard(() => invoke("open_external", { url })) : window.open(url, "_blank", "noopener"));
+
 export function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.style.display = "block";
   clearTimeout(t._h); t._h = setTimeout(() => (t.style.display = "none"), 4500);

@@ -6,7 +6,15 @@
     "main"
   ],
   "permissions": [
-    "core:default"
+    "core:default",
+    "allow-engine-info",
+    "allow-restart-engine",
+    "allow-open-browser",
+    "allow-switch-tab",
+    "allow-active-tab",
+    "allow-tab-home",
+    "allow-reveal-file",
+    "allow-open-external"
   ],
   "webviews": [
     "tabstrip"

@@ -511,7 +511,7 @@ def _loop():
             day = now.strftime("%Y-%m-%d")
             if now.strftime("%H:%M") >= str(sc.get("time") or "10:00") and sc.get("last_day") != day:
                 config.save_setting("scout", "last_day", day)
-                scout(daily=True)
+                stop.spawn("agent", scout, daily=True).join()  # so the Stop button can end it
         except Exception as e:  # noqa: BLE001
             print("scout loop:", e)
 

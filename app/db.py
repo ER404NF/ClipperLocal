@@ -1,4 +1,5 @@
 """SQLite store: sources, clips, channels, chats, crew rooms, plans, reports, activity logs."""
+import contextvars
 import json
 import sqlite3
 import threading
@@ -35,7 +36,11 @@ CREATE TABLE IF NOT EXISTS channels (
 CREATE TABLE IF NOT EXISTS chat (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   room TEXT DEFAULT 'agent', role TEXT, author TEXT DEFAULT '',
-  content TEXT, data TEXT DEFAULT '{}', created_at REAL
+  content TEXT, data TEXT DEFAULT '{}', created_at REAL, thread INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS threads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  room TEXT, created_at REAL, opened_at REAL
 );
 CREATE TABLE IF NOT EXISTS actions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -100,7 +105,7 @@ def _migrate():
         "clips": {"found_by": "TEXT DEFAULT ''", "review": "TEXT DEFAULT '{}'", "layout": "TEXT DEFAULT ''",
                   "variants": "TEXT DEFAULT '{}'", "editor": "TEXT DEFAULT ''"},
         "channels": {"proxy": "TEXT DEFAULT 'italy'"},
-        "chat": {"room": "TEXT DEFAULT 'agent'", "author": "TEXT DEFAULT ''"},
+        "chat": {"room": "TEXT DEFAULT 'agent'", "author": "TEXT DEFAULT ''", "thread": "INTEGER DEFAULT 0"},
     }
     for table, cols in want.items():
         have = {r[1] for r in _conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -175,9 +180,70 @@ def set_channel(cid, **kw):
     _set("channels", cid, kw)
 
 
+# ------------------------------------------------------------------ chats
+# The Agent room keeps many separate chats ("threads"); they stay until the operator deletes them. Other rooms have one (0).
+THREADED = ("agent",)
+chat_thread: contextvars.ContextVar[int] = contextvars.ContextVar("chat_thread", default=0)  # the chat a job belongs to
+
+
+def new_thread(room: str) -> int:
+    now = time.time()
+    return q("INSERT INTO threads(room,created_at,opened_at) VALUES(?,?,?)", (room, now, now)).lastrowid
+
+
+def current_thread(room: str) -> int:
+    """The chat the operator opened last."""
+    if room not in THREADED:
+        return 0
+    with _lock:
+        r = one("SELECT id FROM threads WHERE room=? ORDER BY opened_at DESC, id DESC LIMIT 1", (room,))
+        return r["id"] if r else new_thread(room)
+
+
+def thread_of(room: str) -> int:
+    """Where a message written now belongs: the running job's own chat, else the one that is open."""
+    t = chat_thread.get()
+    if t and one("SELECT 1 FROM threads WHERE id=? AND room=?", (t, room)):
+        return t
+    return current_thread(room)
+
+
+def open_thread(tid: int):
+    q("UPDATE threads SET opened_at=? WHERE id=?", (time.time(), tid))
+
+
+def threads(room: str) -> list[dict]:
+    """Newest first, each named after the first thing the operator said in it."""
+    current = current_thread(room)
+    out = rows("SELECT t.id, COALESCE((SELECT content FROM chat WHERE thread=t.id AND role='user' ORDER BY id LIMIT 1), '') title, "
+               "COALESCE((SELECT MAX(created_at) FROM chat WHERE thread=t.id), t.created_at) last_at "
+               "FROM threads t WHERE t.room=? ORDER BY last_at DESC, t.id DESC", (room,))
+    for t in out:
+        t["title"] = " ".join(t["title"].split())[:60] or "New chat"
+        t["current"] = t["id"] == current
+    return out
+
+
+def delete_thread(tid: int):
+    with _lock:
+        q("DELETE FROM chat WHERE thread=? AND thread!=0", (tid,))
+        q("DELETE FROM threads WHERE id=?", (tid,))
+
+
 def add_chat(role: str, content: str, data: dict | None = None, room: str = "agent", author: str = "") -> int:
-    return q("INSERT INTO chat(room,role,author,content,data,created_at) VALUES(?,?,?,?,?,?)",
-             (room, role, author, content or "", json.dumps(data or {}), time.time())).lastrowid
+    with _lock:
+        return q("INSERT INTO chat(room,thread,role,author,content,data,created_at) VALUES(?,?,?,?,?,?,?)",
+                 (room, thread_of(room), role, author, content or "", json.dumps(data or {}), time.time())).lastrowid
+
+
+def _adopt_old_chats():
+    """Chats from before there were threads become one saved chat."""
+    for room in THREADED:
+        if one("SELECT 1 FROM chat WHERE room=? AND thread=0", (room,)):
+            q("UPDATE chat SET thread=? WHERE room=? AND thread=0", (new_thread(room), room))
+
+
+_adopt_old_chats()
 
 
 def log(place: str, who: str, task: str, step: str, state: str = "done") -> int:

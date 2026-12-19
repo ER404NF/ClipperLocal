@@ -112,8 +112,11 @@ account only happens in its Fury profile. Set each profile's proxy in Fury.
 **Updates:** when a newer version is published, a bar appears at the top of the app. **Update and restart** downloads it,
 installs it over the current one and reopens the app.
 
-**Stop:** while the Agent or the crew is working, a **Stop** button (or the Esc key) appears in their chat. Press it,
-then send your correction. Text you have typed but not sent is kept while the app is open.
+**Stop:** while the Agent or the crew is working, the send arrow in their chat turns into a **square**. Press it (or
+Esc), then send your correction. Text you have typed but not sent is kept while the app is open.
+
+**Chats:** on the Agent page, **New chat** starts a fresh one. Old chats stay in the list on the left until you delete
+them with their **✕**.
 
 ## Finding campaigns and getting paid
 The **Agent** has its own browser and looks for clipping campaigns by itself (once a day, or press **Find campaigns now**
