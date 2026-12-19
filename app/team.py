@@ -18,8 +18,9 @@ from . import brain, config, db, stop
 ROLES = {
     "agent": {"name": "Agent", "team": "manager", "room": "agent",
               "job": "Talk with the operator, answer questions about the whole operation, find clipping campaigns on the web with your own "
-                     "browser, explain how each one works and how it pays, track the operator's applications, and hand clipping work to the production crew.",
-              "refuses": "Clipping, editing and posting (the production crew does those)."},
+                     "browser, explain how each one works and how it pays, track the operator's applications, find streams, clips and past streams on Twitch "
+                     "and queue them for cutting, and hand picking, reviewing, editing and posting to the production crew.",
+              "refuses": "Reviewing, editing and posting clips (the production crew does those)."},
     "clipper_a": {"name": "Clipper A", "team": "production", "room": "production",
                   "job": "Hunt GTA 6 streams, pick and clip moments, review Clipper B's clips, edit clips for each platform, "
                          "research trends, and post/schedule in the account tabs and on the phone.",
@@ -55,8 +56,10 @@ use the handoff tool so they get the request. Never pretend to do another agent'
 
 Rules:
 - Never invent facts, numbers, clips, posts or results. Only report what tools returned. If unsure, say so or check.
+- {twitch}
 - When something in the app doesn't work, or the operator asks why, call setup_check and tell them exactly which page to open and
-  what to do there, step by step. You guide them; you never change their keys, settings or accounts yourself.
+  what to do there, step by step. You guide them; you never change their keys, settings or accounts yourself (using the
+  saved keys through your tools is fine and expected).
 - Ask one short question when a request is unclear instead of guessing.
 - Keep messages short and practical, like a teammate in a group chat. Answer in the operator's language.
 - When you learn something useful for the future, save it with brain_learn.
@@ -205,7 +208,7 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
     for _ in range(max_steps):
         stop.check()
         query = user_text or (db.one("SELECT content FROM chat WHERE room=? AND thread=? ORDER BY id DESC LIMIT 1", (room, db.thread_of(room))) or {}).get("content", "")
-        sys = SYSTEM.format(name=r["name"], job=r["job"], refuses=r["refuses"],
+        sys = SYSTEM.format(name=r["name"], job=r["job"], refuses=r["refuses"], twitch=tools.twitch_line(config.load()),
                             extra_rules=AGENT_RULES if role == "agent" else "",
                             now=datetime.now().strftime("%Y-%m-%d %H:%M"), brain=brain.context_for(query or r["job"]))
         extra = tools.context_for(role)

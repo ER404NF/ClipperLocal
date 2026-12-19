@@ -64,7 +64,7 @@ Get-FileHash .\ClipperLocal-Setup.exe -Algorithm SHA256
 | **Clipper A / B** | Hunt streams in parallel, review each other's clips, edit one clip each at the same time, post via tabs or the phone, research trends | changing the app itself |
 
 Everyone reads the shared **brain** (open `brain/` in Obsidian to see it). Each crew can only write its own part.
-If you ask the Agent to clip or post, it hands the request to the production crew.
+The Agent can find live streams, clips and past streams on Twitch and queue them for cutting (they show on the Pipeline page like videos you add yourself). For reviewing, editing or posting it hands the request to the production crew.
 
 **Who owns what:** every account, campaign payout and monetization program is in the **owner's** name. The person
 running the PC is the **manager**: they approve plans, give feedback and can stop anything at any time.

@@ -67,11 +67,33 @@ def test_a_past_stream_is_cut_in_parts_not_whole():
     assert discover.clock(3723) == "1:02:03"
 
 
-def test_the_crew_is_told_it_has_twitch_and_the_manager_hands_video_work_over():
+def test_every_agent_is_told_in_its_main_instructions_that_it_has_twitch(monkeypatch):
+    seen = []
+    monkeypatch.setattr(team, "call_model", lambda messages, *a, **k: seen.append(messages[0]["content"]) or {"content": "ok"})
     config.save_setting("twitch", "client_id", "abc")
     config.save_setting("twitch", "client_secret", "def")
-    assert "You have it" in tools.context_for("clipper_a")
-    assert "production crew uses it" in tools.context_for("agent")
-    config.save_setting("twitch", "client_id", "")
-    config.save_setting("twitch", "client_secret", "")
-    assert "Not connected" in tools.context_for("clipper_b")
+    try:
+        for role in ("agent", "clipper_a", "clipper_b"):
+            seen.clear()
+            team.run(role, "find past streams", room=team.ROLES[role]["room"], max_steps=1)
+            rules = seen[0].split("Current state:")[0]  # in the rules themselves, not in the state data
+            assert "you HAVE access" in rules and "never say you lack Twitch access" in rules
+    finally:
+        config.save_setting("twitch", "client_id", "")
+        config.save_setting("twitch", "client_secret", "")
+    assert "NOT connected" in tools.twitch_line(config.load())
+
+
+def test_the_agent_can_find_and_queue_past_streams_as_the_operators_own(monkeypatch):
+    for name in ("find_videos", "start_processing", "process_link"):
+        assert name in tools.ALLOWED["agent"]
+    assert "review_clip" not in tools.ALLOWED["agent"]  # reviewing, editing and posting stay with the crew
+    queued = []
+    monkeypatch.setattr(tools.db, "add_source", lambda *a, crew="", **k: queued.append(crew) or 1)
+    monkeypatch.setattr(tools.pipeline, "submit", lambda *a, **k: None)
+    monkeypatch.setattr(tools.discover, "identify", lambda cfg, url: ("vod", "somebody"))
+    monkeypatch.setattr(tools.config, "streamer", lambda cfg, name: {"name": name})
+    res, _ = tools.run("agent", "process_link", {"url": "https://www.twitch.tv/videos/1"})
+    assert res["part_of_stream"].startswith("0:00:00 to 0:30:00")
+    tools.run("clipper_a", "process_link", {"url": "https://www.twitch.tv/videos/1"})
+    assert queued == ["", "Clipper A"]  # the crew's Stop leaves the Agent's videos alone

@@ -170,3 +170,12 @@ body.has-upd { padding-top: 40px; }
 .spinner { width: 34px; height: 34px; border: 3px solid var(--line3); border-top-color: var(--accent); border-radius: 50%; margin: 0 auto 12px; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 760px) { body { flex-direction: column; overflow: auto; } aside.side { width: 100%; } main { overflow: visible; } }
+
+/* Agent page on a narrow window: the chat list becomes a strip above the chat, so the saved chats stay in sight. */
+.split:has(> .chatlist) { container-type: inline-size; }
+@container (max-width: 1000px) {
+  .chatlist { width: 100%; height: 56px; flex-direction: row; scrollbar-width: thin; align-items: center; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--line); padding: 6px 10px; }
+  .chatlist > b { flex: none; margin-right: 6px; }
+  .chatrow { flex: none; max-width: 220px; }
+  .chatlist ~ .main { height: calc(100% - 56px) !important; }
+}
