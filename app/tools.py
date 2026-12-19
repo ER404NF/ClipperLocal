@@ -89,8 +89,10 @@ AGENT_ONLY = ["scout_campaigns", "opportunity_update", "study_campaign", "agent_
 PRODUCTION = ["find_videos", "start_processing", "process_link", "start_hunt", "review_clip", "edit_clip", "set_clip_status",
               "choose_layout", "start_editing", "make_compilation", "publish_request", "send_to_phone_qr", "browser_task",
               "phone_task", "check_stats", "web_search", "web_read", "save_trend", "say_to_teammate", "set_mode", "autopilot_status"]
+VIDEO_INTAKE = ["find_videos", "start_processing", "process_link"]
 ALLOWED = {
-    "agent": COMMON + AGENT_ONLY + ["autopilot_status", "set_mode", "send_to_phone_qr", "web_search"],
+    # the Agent can find videos (live, clips, past streams) and queue them for cutting; the crew reviews, edits and posts
+    "agent": COMMON + AGENT_ONLY + ["autopilot_status", "set_mode", "send_to_phone_qr", "web_search"] + VIDEO_INTAKE,
     "clipper_a": COMMON + PRODUCTION,
     "clipper_b": COMMON + PRODUCTION,
 }
@@ -102,6 +104,18 @@ def schemas_for(role: str) -> list[dict]:
     return [{"name": n, "description": SCHEMAS[n][0], "parameters": SCHEMAS[n][1]} for n in ALLOWED[role]]
 
 
+def twitch_line(cfg) -> str:
+    """What every agent is told about Twitch, in its main instructions."""
+    tw = cfg.get("twitch") or {}
+    if tw.get("client_id") and tw.get("client_secret"):
+        return ("Twitch is CONNECTED and you HAVE access. The app keeps the Twitch key and uses it for you inside find_videos "
+                "(kind live, clips, or vods = past streams), start_processing and process_link. You never see or need the key: "
+                "never ask the operator for it and never say you lack Twitch access. To clip a past stream, call find_videos with "
+                "kind=vods (and the streamer), then start_processing with vod_from_min/vod_to_min for the part you want.")
+    return ("Twitch is NOT connected yet, so find_videos can't search. Tell the operator to open the Setup check page and paste "
+            "the Twitch Client ID and secret there. A pasted video link still works with process_link.")
+
+
 def context_for(role: str) -> str:
     counts = {r["status"]: r["n"] for r in db.rows("SELECT status, COUNT(*) n FROM clips GROUP BY status")}
     busy = db.rows("SELECT status, COUNT(*) n FROM sources WHERE status NOT IN ('done','error') GROUP BY status")
@@ -109,12 +123,6 @@ def context_for(role: str) -> str:
     cfg = config.load()
     tw = cfg.get("twitch") or {}
     ctx["twitch_connected"] = bool(tw.get("client_id") and tw.get("client_secret"))
-    ctx["twitch_access"] = (
-        "You have it. The app holds the Twitch key and uses it for you inside find_videos (live, clips, vods = past streams), "
-        "start_processing and start_hunt. You never see or need the key itself; never ask for it or say you lack it."
-        if role != "agent" and ctx["twitch_connected"] else
-        "Connected. The production crew uses it; hand video work to them." if ctx["twitch_connected"] else
-        "Not connected: the operator pastes the Twitch Client ID and secret on the Setup check page.")
     ctx["streamers_you_may_clip"] = discover.listed_names(cfg)[:30]
     broken = [i["label"] for i in health._cache["items"] if not i["ok"] and i["group"] != "optional"]
     if broken:
@@ -138,6 +146,12 @@ def _status(cfg):
             "channels": [{"key": c["key"], "method": c["method"], "ready": c["ready"]} for c in channels.all_channels(cfg)],
             "clips_by_status": counts, "monetization_mode": bool((cfg.get("clipping") or {}).get("monetization_mode")),
             "autopilot": bool(cfg["autopilot"].get("enabled"))}
+
+
+def _crew(me) -> str:
+    """Who a queued video is credited to. Videos the Agent queues count as the operator's own: the crew's Stop leaves them
+    alone, and they have their own Stop button on the Pipeline page."""
+    return me["name"] if me["team"] == "production" else ""
 
 
 def find(cfg, kind, streamer="", limit=10):
@@ -273,11 +287,11 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
                 it = _found.get(ref)
                 out.append({"ref": ref, "error": "unknown ref - search again"} if not it else
                            queue(cfg, it["url"], it["kind"], it["streamer"], it["title"], args.get("vod_from_min"),
-                                 args.get("vod_to_min"), args.get("live_minutes"), crew=me["name"]))
+                                 args.get("vod_to_min"), args.get("live_minutes"), crew=_crew(me)))
             return {"queued": out}, {}
         if name == "process_link":
             return queue(cfg, args["url"], args.get("kind", ""), args.get("streamer", ""), "", args.get("vod_from_min"),
-                         args.get("vod_to_min"), args.get("live_minutes"), crew=me["name"]), {}
+                         args.get("vod_to_min"), args.get("live_minutes"), crew=_crew(me)), {}
         if name == "start_hunt":
             from . import crew
             stop.spawn("production", crew.hunt, args.get("request", ""), args.get("streamers") or [])
