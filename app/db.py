@@ -79,6 +79,9 @@ CREATE TABLE IF NOT EXISTS stats (
 CREATE TABLE IF NOT EXISTS streamers (
   name TEXT PRIMARY KEY, credit TEXT DEFAULT '', allowed TEXT DEFAULT '[]', created_at REAL
 );
+CREATE TABLE IF NOT EXISTS notes (
+  key TEXT PRIMARY KEY, value TEXT
+);
 CREATE TABLE IF NOT EXISTS tab_ports (
   key TEXT PRIMARY KEY, port INTEGER UNIQUE
 );
@@ -102,8 +105,10 @@ def _migrate():
     """Adds columns that older databases don't have yet."""
     want = {
         "sources": {"crew": "TEXT DEFAULT ''"},
+        "streamers": {"link": "TEXT DEFAULT ''"},   # YouTube or Kick channel; '' = Twitch
         "clips": {"found_by": "TEXT DEFAULT ''", "review": "TEXT DEFAULT '{}'", "layout": "TEXT DEFAULT ''",
-                  "variants": "TEXT DEFAULT '{}'", "editor": "TEXT DEFAULT ''"},
+                  "variants": "TEXT DEFAULT '{}'", "editor": "TEXT DEFAULT ''",
+                  "caption_size": "REAL DEFAULT 1"},
         "channels": {"proxy": "TEXT DEFAULT 'italy'"},
         "chat": {"room": "TEXT DEFAULT 'agent'", "author": "TEXT DEFAULT ''", "thread": "INTEGER DEFAULT 0"},
     }
@@ -133,6 +138,16 @@ def rows(sql: str, args=()) -> list[dict]:
 def one(sql: str, args=()) -> dict | None:
     r = rows(sql, args)
     return r[0] if r else None
+
+
+def recall(key: str, default):
+    """Something the app itself remembers between restarts."""
+    r = one("SELECT value FROM notes WHERE key=?", (key,))
+    return json.loads(r["value"]) if r else default
+
+
+def remember(key: str, value):
+    q("INSERT INTO notes(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
 
 
 def _set(table, rid, kw, key="id"):
@@ -259,16 +274,18 @@ def added_streamers() -> list[dict]:
     """Streamers the operator added on the Find videos page."""
     out = []
     for r in rows("SELECT * FROM streamers ORDER BY created_at"):
-        out.append({"name": r["name"], "platform": "twitch", "campaign": "added in the app", "credit": r["credit"],
+        link = r["link"] or ""
+        site = "youtube" if "youtube.com" in link else "kick" if "kick.com" in link else "twitch"
+        out.append({"name": r["name"], "platform": site, "link": link, "campaign": "added in the app", "credit": r["credit"],
                     "allowed": json.loads(r["allowed"] or "[]") or PLATFORMS})
     return out
 
 
-def save_streamer(name: str, credit: str = "", allowed: list[str] | None = None):
+def save_streamer(name: str, credit: str = "", allowed: list[str] | None = None, link: str = ""):
     plats = [p for p in (allowed or []) if p in PLATFORMS] or PLATFORMS
-    q("INSERT INTO streamers(name,credit,allowed,created_at) VALUES(?,?,?,?) "
-      "ON CONFLICT(name) DO UPDATE SET credit=excluded.credit, allowed=excluded.allowed",
-      (name, credit[:200], json.dumps(plats), time.time()))
+    q("INSERT INTO streamers(name,credit,allowed,created_at,link) VALUES(?,?,?,?,?) "
+      "ON CONFLICT(name) DO UPDATE SET credit=excluded.credit, allowed=excluded.allowed, link=excluded.link",
+      (name, credit[:200], json.dumps(plats), time.time(), link))
 
 
 def delete_streamer(name: str):

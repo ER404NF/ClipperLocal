@@ -22,11 +22,12 @@
 <div class="right"><span class="net" id="net"></span><button id="home" title="Go to this account's upload page">Upload page</button></div>
 <script>
 const T = window.__TAURI__;
-const API = "http://127.0.0.1:8765";
+let API = "";
 const dot = { tiktok: "#F2EEE3", instagram: "#E1306C", youtube: "#F2555A" };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 async function draw() {
   try {
+    API = API || `http://127.0.0.1:${(await T.core.invoke("engine_info")).port}`;
     const [tabs, active, st] = await Promise.all([fetch(API + "/api/tabs").then((r) => r.json()), T.core.invoke("active_tab"),
       fetch(API + "/api/status").then((r) => r.json())]);
     document.getElementById("tabs").innerHTML = tabs.map((t) => `<button role="tab" aria-selected="${t.key === active}" data-k="${esc(t.key)}"><span class="dot" style="background:${dot[t.platform]}"></span>${esc(t.key)}${t.agent ? `<span class="ag">${t.agent.endsWith("A") ? "A" : "B"}</span>` : ""}</button>`).join("");

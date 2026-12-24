@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import config, discover, server, stop, team, tools  # noqa: E402
+from app import config, db, discover, server, stop, team, tools  # noqa: E402
 
 client = TestClient(server.app)
 
@@ -59,11 +59,8 @@ def test_an_answer_goes_to_the_chat_that_asked_even_after_a_new_one_is_opened(mo
 
 def test_a_past_stream_is_cut_in_parts_not_whole():
     v = "https://www.twitch.tv/videos/123"
-    assert discover.vod_window(v, None, None) == (0, 1800)
-    assert discover.vod_window(v + "?t=1h2m3s", None, None) == (3723, 5523)
-    assert discover.vod_window(v, 600, None) == (600, 2400)
-    assert discover.vod_window(v, 600, 700) == (600, 700)
-    assert discover.vod_window("https://youtu.be/abc", None, None) == (None, None)
+    assert discover.part(v, "vod") == {"start": None, "end": None, "pick": 1800}  # the app finds the liveliest part
+    assert discover.part(v, "vod", 600) == {"start": 600, "end": 2400, "pick": None}
     assert discover.clock(3723) == "1:02:03"
 
 
@@ -77,11 +74,12 @@ def test_every_agent_is_told_in_its_main_instructions_that_it_has_twitch(monkeyp
             seen.clear()
             team.run(role, "find past streams", room=team.ROLES[role]["room"], max_steps=1)
             rules = seen[0].split("Current state:")[0]  # in the rules themselves, not in the state data
-            assert "you HAVE access" in rules and "never say you lack Twitch access" in rules
+            assert "You HAVE access to Twitch, YouTube and Kick" in rules and "Never say you can't" in rules
     finally:
         config.save_setting("twitch", "client_id", "")
         config.save_setting("twitch", "client_secret", "")
-    assert "NOT connected" in tools.twitch_line(config.load())
+    without_key = tools.twitch_line(config.load())  # everything but the game-wide search works without a key
+    assert "You HAVE access" in without_key and "scope=game) needs one" in without_key
 
 
 def test_the_agent_can_find_and_queue_past_streams_as_the_operators_own(monkeypatch):
@@ -89,11 +87,11 @@ def test_the_agent_can_find_and_queue_past_streams_as_the_operators_own(monkeypa
         assert name in tools.ALLOWED["agent"]
     assert "review_clip" not in tools.ALLOWED["agent"]  # reviewing, editing and posting stay with the crew
     queued = []
-    monkeypatch.setattr(tools.db, "add_source", lambda *a, crew="", **k: queued.append(crew) or 1)
+    monkeypatch.setattr(db, "add_source", lambda *a, crew="", **k: queued.append(crew) or 1)
     monkeypatch.setattr(tools.pipeline, "submit", lambda *a, **k: None)
-    monkeypatch.setattr(tools.discover, "identify", lambda cfg, url: ("vod", "somebody"))
+    monkeypatch.setattr(tools.discover, "look", lambda cfg, url: {"kind": "vod", "streamer": "somebody", "title": "", "duration": 9000})
     monkeypatch.setattr(tools.config, "streamer", lambda cfg, name: {"name": name})
     res, _ = tools.run("agent", "process_link", {"url": "https://www.twitch.tv/videos/1"})
-    assert res["part_of_stream"].startswith("0:00:00 to 0:30:00")
+    assert res["part_of_stream"].startswith("the liveliest 30 minutes")
     tools.run("clipper_a", "process_link", {"url": "https://www.twitch.tv/videos/1"})
     assert queued == ["", "Clipper A"]  # the crew's Stop leaves the Agent's videos alone

@@ -373,7 +373,7 @@ def _brief_production(o: dict, d: dict):
              f"Read the brain note 'Campaign - {o['title']}'.")
     db.add_chat("event", f"[Agent] {brief}", room="production")
     cfg = config.load()
-    if o["streamer"] and (cfg.get("twitch") or {}).get("client_id"):
+    if o["streamer"] and config.streamer(cfg, o["streamer"]):
         from . import crew
         stop.spawn("production", crew.hunt, brief, [o["streamer"]])
 

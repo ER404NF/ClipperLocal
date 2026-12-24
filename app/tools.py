@@ -5,8 +5,6 @@ import time
 from . import brain, channels, config, db, discover, health, phone, pipeline, stop
 from .team import ROLES
 
-_found: dict[str, dict] = {}
-
 S = lambda **props: {"type": "object", "properties": props}
 STR, INT, NUM, BOOL = {"type": "string"}, {"type": "integer"}, {"type": "number"}, {"type": "boolean"}
 ARR = lambda t: {"type": "array", "items": t}
@@ -19,6 +17,8 @@ SCHEMAS = {
                     "something fails or the operator asks why something doesn't work.", S()),
     "list_clips": ("List clips. status: ready (needs review), approved, posted, rejected, all.",
                    S(status={"type": "string", "enum": ["ready", "approved", "posted", "rejected", "all"]}, limit=INT)),
+    "clip_details": ("Everything about ONE clip, with the words spoken in it. Use this before you judge, review or change a clip.",
+                     {**S(clip_id=INT), "required": ["clip_id"]}),
     "handoff": ("Pass a request that isn't your job to the production crew or the agent.",
                 {**S(to={"type": "string", "enum": ["agent", "production"]}, request=STR), "required": ["to", "request"]}),
     "brain_search": ("Search the shared brain (team memory).", {**S(query=STR), "required": ["query"]}),
@@ -41,14 +41,17 @@ SCHEMAS = {
     "agent_browse": ("Research with your own browser: open pages, search, read. Read-only: it never applies, logs in, buys or types personal details. "
                      "Give a clear goal and optionally a start url.", {**S(goal=STR, url=STR), "required": ["goal"]}),
     # --- production
-    "find_videos": ("Search Twitch: live streams, clips or vods (past streams) of the streamers on the list, or of one streamer. "
+    "find_videos": ("Search Twitch and YouTube: live streams, clips, or vods (past streams), newest or most viewed first. Leave streamer empty "
+                    "for everyone on the streamer list. scope=game searches everyone who plays the game (needs the Twitch key). "
                     "Returns refs v1, v2... to give to start_processing.",
-                    {**S(kind={"type": "string", "enum": ["live", "clips", "vods"]}, streamer=STR, limit=INT), "required": ["kind"]}),
-    "start_processing": ("Download search results into assets and cut candidate clips.",
+                    {**S(kind={"type": "string", "enum": ["live", "clips", "vods"]}, streamer=STR,
+                         scope={"type": "string", "enum": ["list", "game"]}, limit=INT), "required": ["kind"]}),
+    "start_processing": ("Download search results (refs like v1) and cut candidate clips from them. For a past stream, leave out vod_from_min and "
+                         "vod_to_min to let the app find the liveliest 30 minutes; set them (minutes from the start) only when the operator names a part.",
                          {**S(refs=ARR(STR), vod_from_min=NUM, vod_to_min=NUM, live_minutes=INT), "required": ["refs"]}),
-    "process_link": ("Process a pasted Twitch/Kick/YouTube link.",
-                     {**S(url=STR, streamer=STR, kind={"type": "string", "enum": ["vod", "clip", "live"]},
-                          vod_from_min=NUM, vod_to_min=NUM, live_minutes=INT), "required": ["url"]}),
+    "process_link": ("Download a pasted Twitch, Kick or YouTube link (clip, video, past stream or live channel) and cut clips from it. The app sees "
+                     "itself what kind of video it is and whose. streamer: only if the operator said whose video it is.",
+                     {**S(url=STR, streamer=STR, vod_from_min=NUM, vod_to_min=NUM, live_minutes=INT), "required": ["url"]}),
     "start_hunt": ("Start a crew hunt: both clippers search their share of the streamers, cut candidates and cross-review.",
                    S(request=STR, streamers=ARR(STR))),
     "review_clip": ("Give your verdict on a teammate's clip.",
@@ -57,7 +60,7 @@ SCHEMAS = {
                   {**S(clip_id=INT, hook=STR, title=STR, description=STR, start=NUM, end=NUM), "required": ["clip_id"]}),
     "set_clip_status": ("Approve or reject clips.", {**S(clip_ids=ARR(INT), status={"type": "string", "enum": ["approved", "rejected", "ready"]}),
                                                       "required": ["clip_ids", "status"]}),
-    "choose_layout": ("Pick a clip's layout: blur, facecam, split (our own filler footage below), crop, bubble.",
+    "choose_layout": ("Change a clip's layout and render it again: blur, facecam, split (our own filler footage below), crop, bubble.",
                       {**S(clip_id=INT, layout={"type": "string", "enum": ["blur", "facecam", "split", "crop", "bubble"]}, why=STR),
                        "required": ["clip_id", "layout"]}),
     "start_editing": ("Start parallel editing of chosen clips: each clipper edits one clip at a time and renders TikTok/Reels/Shorts versions.",
@@ -84,7 +87,7 @@ SCHEMAS = {
     "autopilot_status": ("Tomorrow's plan, today's posts, autopilot on/off, Italy box status.", S()),
 }
 
-COMMON = ["status", "setup_check", "pipeline", "list_clips", "handoff", "brain_search", "brain_read", "brain_write", "brain_learn", "list_opportunities"]
+COMMON = ["status", "setup_check", "pipeline", "list_clips", "clip_details", "handoff", "brain_search", "brain_read", "brain_write", "brain_learn", "list_opportunities"]
 AGENT_ONLY = ["scout_campaigns", "opportunity_update", "study_campaign", "agent_browse", "web_read"]
 PRODUCTION = ["find_videos", "start_processing", "process_link", "start_hunt", "review_clip", "edit_clip", "set_clip_status",
               "choose_layout", "start_editing", "make_compilation", "publish_request", "send_to_phone_qr", "browser_task",
@@ -105,15 +108,15 @@ def schemas_for(role: str) -> list[dict]:
 
 
 def twitch_line(cfg) -> str:
-    """What every agent is told about Twitch, in its main instructions."""
-    tw = cfg.get("twitch") or {}
-    if tw.get("client_id") and tw.get("client_secret"):
-        return ("Twitch is CONNECTED and you HAVE access. The app keeps the Twitch key and uses it for you inside find_videos "
-                "(kind live, clips, or vods = past streams), start_processing and process_link. You never see or need the key: "
-                "never ask the operator for it and never say you lack Twitch access. To clip a past stream, call find_videos with "
-                "kind=vods (and the streamer), then start_processing with vod_from_min/vod_to_min for the part you want.")
-    return ("Twitch is NOT connected yet, so find_videos can't search. Tell the operator to open the Setup check page and paste "
-            "the Twitch Client ID and secret there. A pasted video link still works with process_link.")
+    """What every agent is told about its access to videos, in its main instructions."""
+    can = ("You HAVE access to Twitch, YouTube and Kick through your tools: find_videos lists the clips, live streams and past streams "
+           "(vods) of the streamers on the list, start_processing and process_link download them and cut clips. Never say you can't "
+           "open links, search or download videos, and never ask the operator for keys or passwords. To clip a past stream: find_videos "
+           "with kind=vods, then start_processing with its ref. Without vod_from_min/vod_to_min the app finds the liveliest 30 minutes itself.")
+    if discover.connected(cfg):
+        return can + " The Twitch key is saved in the app, so you can also search everyone who plays the game (scope=game)."
+    return can + (" No Twitch key is saved, and none is needed for this. Only searching everyone who plays the game (scope=game) needs one: "
+                  "if the operator wants that, send them to the Setup check page.")
 
 
 def context_for(role: str) -> str:
@@ -121,8 +124,7 @@ def context_for(role: str) -> str:
     busy = db.rows("SELECT status, COUNT(*) n FROM sources WHERE status NOT IN ('done','error') GROUP BY status")
     ctx = {"clips": counts, "sources_in_progress": {r["status"]: r["n"] for r in busy}}
     cfg = config.load()
-    tw = cfg.get("twitch") or {}
-    ctx["twitch_connected"] = bool(tw.get("client_id") and tw.get("client_secret"))
+    ctx["twitch_key_saved"] = discover.connected(cfg)
     ctx["streamers_you_may_clip"] = discover.listed_names(cfg)[:30]
     broken = [i["label"] for i in health._cache["items"] if not i["ok"] and i["group"] != "optional"]
     if broken:
@@ -137,9 +139,8 @@ def context_for(role: str) -> str:
 # ------------------------------------------------------------------ implementations
 def _status(cfg):
     from . import llm, network
-    tw = cfg.get("twitch") or {}
     counts = {r["status"]: r["n"] for r in db.rows("SELECT status, COUNT(*) n FROM clips GROUP BY status")}
-    return {"ai_online": llm.available(cfg), "twitch_keys": bool(tw.get("client_id") and tw.get("client_secret")),
+    return {"ai_online": llm.available(cfg), "twitch_key_saved": discover.connected(cfg), "video_search": "works for the listed streamers, with or without a Twitch key",
             "italy_box": network.status(cached=True),
             "allowed_streamers": [{"name": s.get("name"), "campaign": s.get("campaign"), "allowed": s.get("allowed")}
                                   for s in cfg.get("streamers") or []],
@@ -154,20 +155,33 @@ def _crew(me) -> str:
     return me["name"] if me["team"] == "production" else ""
 
 
-def find(cfg, kind, streamer="", limit=10):
+def _remember(items: list[dict]) -> list[str]:
+    """Numbers search results v1, v2… The numbers never repeat and survive a restart, so an old chat can't point at the wrong video."""
+    with db._lock:
+        kept = db.recall("found", {"next": 1, "items": {}})
+        refs = []
+        for i in items:
+            ref = f"v{kept['next']}"
+            kept["next"] += 1
+            kept["items"][ref] = {k: i.get(k) for k in ("url", "kind", "streamer", "title", "seconds", "duration")}
+            refs.append(ref)
+        kept["items"] = dict(list(kept["items"].items())[-300:])
+        db.remember("found", kept)
+    return refs
+
+
+def find(cfg, kind, streamer="", limit=10, scope="list"):
     streamer = config.clean_login(streamer)
     names = discover.listed_names(cfg)
     try:
-        res = discover.search(cfg, kind, streamer, mine=bool(names))
+        res = discover.search(cfg, kind, streamer, mine=bool(names) and scope != "game")
     except Exception as e:  # noqa: BLE001
         return {"error": discover.explain(e)}
-    items = res["items"]
-    out = []
-    for i in items[: max(1, min(int(limit or 10), 25))]:
-        ref = f"v{len(_found) + 1}"
-        _found[ref] = i
-        out.append({"ref": ref, "streamer": i["streamer"], "kind": i["kind"], "title": i["title"][:90],
-                    "views": i.get("viewers"), "duration": i.get("duration"), "allowed": i["listed"]})
+    items = res["items"][: max(1, min(int(limit or 10), 25))]
+    out = [{"ref": ref, "streamer": i["streamer"], "kind": i["kind"], "title": i["title"][:90], "views": i.get("viewers"),
+            "length": i.get("duration") if isinstance(i.get("duration"), str) else f"{round(i['duration'])}s" if i.get("duration") else None,
+            "date": (i.get("created") or "")[:10] or None, "allowed": i["listed"]} for ref, i in zip(_remember(items), items)]
+    out = [{k: v for k, v in o.items() if v is not None} for o in out]
     note = " ".join(res["notes"])
     if not names:
         note = ("The streamer list is empty, so nothing can be processed yet. Tell the operator to add streamers on the "
@@ -177,29 +191,33 @@ def find(cfg, kind, streamer="", limit=10):
     return {"results": out, "note": note.strip()}
 
 
-def queue(cfg, url, kind, streamer, title="", vod_from_min=None, vod_to_min=None, live_minutes=None, crew=""):
-    seen_kind, seen_streamer = discover.identify(cfg, url)
-    kind, streamer = kind or seen_kind, seen_streamer or config.clean_login(streamer)
-    if not streamer:
-        return {"error": "whose video is this? Ask the operator for the streamer's name"}
-    if cfg.get("only_listed_streamers", True) and not config.streamer(cfg, streamer):
-        return {"error": f"{streamer} is not on the streamer list. The operator adds streamers on the Find videos page."}
-    opts = {"start": vod_from_min * 60 if vod_from_min is not None else None,
-            "end": vod_to_min * 60 if vod_to_min is not None else None,
-            "minutes": live_minutes or (20 if kind == "live" else None)}
-    part = {}
-    if kind == "vod":
-        opts["start"], opts["end"] = discover.vod_window(url, opts["start"], opts["end"])
-        if opts["end"] is not None:
-            part = {"part_of_stream": f"{discover.clock(opts['start'] or 0)} to {discover.clock(opts['end'])} (use vod_from_min/vod_to_min for another part)"}
-    sid = db.add_source(url, kind, streamer.lower(), title, opts, crew=crew)
-    pipeline.submit(pipeline.process_source, sid)
-    return {"queued_source_id": sid, "streamer": streamer, "kind": kind, **part}
+def _minutes(x) -> float | None:
+    """Minutes given by a model ('90', 90.0, '' or 'null') in seconds."""
+    try:
+        return float(x) * 60 if x not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
 
 
-def clips_list(status="ready", limit=15):
+def queue(cfg, url, kind="", streamer="", title="", vod_from_min=None, vod_to_min=None, live_minutes=None, crew="", duration=None):
+    start, end = _minutes(vod_from_min), _minutes(vod_to_min)
+    if not start and not end:  # a model that writes 0 to 0 means "no part given"
+        start = end = None
+    try:
+        got = discover.add(cfg, url, kind, streamer, title, start, end, None, duration, int((_minutes(live_minutes) or 0) / 60) or None, crew)
+    except RuntimeError as e:
+        return {"error": str(e)}
+    pipeline.submit(pipeline.process_source, got["id"])
+    out = {"queued_source_id": got["id"], "streamer": got["streamer"], "kind": got["kind"]}
+    if got["part"]:
+        out["part_of_stream"] = got["part"] + " (vod_from_min/vod_to_min choose another part)"
+    return out
+
+
+def clips_list(status="ready", limit=15, clip_id=0):
     sql = "SELECT c.*, s.streamer FROM clips c LEFT JOIN sources s ON s.id=c.source_id"
-    rows = (db.rows(sql + " ORDER BY c.id DESC LIMIT ?", (limit or 15,)) if status in (None, "", "all")
+    rows = (db.rows(sql + " WHERE c.id=?", (clip_id,)) if clip_id
+            else db.rows(sql + " ORDER BY c.id DESC LIMIT ?", (limit or 15,)) if status in (None, "", "all")
             else db.rows(sql + " WHERE c.status=? ORDER BY c.score DESC LIMIT ?", (status, limit or 15)))
     return [{"id": c["id"], "streamer": c["streamer"] or "compilation", "status": c["status"], "found_by": c["found_by"],
              "seconds": round((c["end"] or 0) - (c["start"] or 0), 1) if not c["is_compilation"] else None,
@@ -247,6 +265,13 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
             return {k: [f"{i['label']}: {i['status']} {i.get('detail') or ''}"[:120] for i in v][:15] for k, v in b.items()}, {}
         if name == "list_clips":
             return {"clips": clips_list(args.get("status", "ready"), args.get("limit", 15))}, {}
+        if name == "clip_details":
+            cid = int(args.get("clip_id") or 0)
+            found = clips_list("all", 1, cid)
+            if not found:
+                return {"error": f"There is no clip #{cid}. list_clips shows the ones there are."}, {}
+            from . import crew
+            return {**found[0], "words_spoken": crew._clip_text(db.one("SELECT * FROM clips WHERE id=?", (cid,))) or "(no speech)"}, {}
         if name == "handoff":
             from . import team
             to, req = args["to"], args["request"]
@@ -280,17 +305,20 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
             return {"problems": bad, "recent_video_errors": errors,
                     "all_good": not bad and not errors}, {}
         if name == "find_videos":
-            return find(cfg, args.get("kind", "clips"), args.get("streamer", ""), args.get("limit", 10)), {}
+            return find(cfg, args.get("kind", "clips"), args.get("streamer", ""), args.get("limit", 10), args.get("scope") or "list"), {}
         if name == "start_processing":
             out = []
-            for ref in args.get("refs") or []:
-                it = _found.get(ref)
-                out.append({"ref": ref, "error": "unknown ref - search again"} if not it else
-                           queue(cfg, it["url"], it["kind"], it["streamer"], it["title"], args.get("vod_from_min"),
-                                 args.get("vod_to_min"), args.get("live_minutes"), crew=_crew(me)))
-            return {"queued": out}, {}
+            refs = args.get("refs") or []
+            known = db.recall("found", {"items": {}})["items"]
+            for ref in [refs] if isinstance(refs, str) else refs:
+                it = known.get(str(ref))
+                out.append({"ref": ref, "error": "unknown ref - search again with find_videos"} if not it else
+                           {"ref": ref, **queue(cfg, it["url"], it["kind"], it["streamer"], it["title"], args.get("vod_from_min"),
+                                                args.get("vod_to_min"), args.get("live_minutes"), crew=_crew(me),
+                                                duration=it.get("seconds") or discover.length_seconds(it.get("duration")))})
+            return {"queued": out} if out else {"error": "give the refs from find_videos, for example [\"v1\"]"}, {}
         if name == "process_link":
-            return queue(cfg, args["url"], args.get("kind", ""), args.get("streamer", ""), "", args.get("vod_from_min"),
+            return queue(cfg, args["url"], "", args.get("streamer", ""), "", args.get("vod_from_min"),
                          args.get("vod_to_min"), args.get("live_minutes"), crew=_crew(me)), {}
         if name == "start_hunt":
             from . import crew
@@ -304,19 +332,46 @@ def run(role: str, name: str, args: dict) -> tuple[dict, dict]:
             old = db.one("SELECT * FROM clips WHERE id=?", (cid,))
             if not old:
                 return {"error": "no such clip"}, {}
-            ch = {k: v for k, v in args.items() if k in ("hook", "title", "description", "start", "end") and v is not None}
-            db.set_clip(cid, **ch)
-            if any(k in ch for k in ("hook", "start", "end")) and not old["is_compilation"]:
-                pipeline.submit(pipeline.rerender, cid)
+            ch = {k: str(v) for k, v in args.items() if k in ("hook", "title", "description") and v not in (None, "")}
+            for k in ("start", "end"):
+                if args.get(k) not in (None, ""):
+                    ch[k] = float(args[k])
+            if ("start" in ch or "end" in ch) and not old["is_compilation"] and (problem := pipeline.check_cut(old, ch.get("start"), ch.get("end"))):
+                return {"error": problem, "current_cut": [old["start"], old["end"]]}, {}
+            redo = any(k in ch and ch[k] != old[k] for k in ("hook", "start", "end")) and not old["is_compilation"]
+            db.set_clip(cid, **ch, **({"status": "rendering"} if redo else {}))
+            if redo:
+                from . import crew
+                crew.redo(cid)
                 return {"ok": True, "rerendering": True}, {}
             return {"ok": True}, {}
         if name == "set_clip_status":
-            for cid in args.get("clip_ids") or []:
-                db.set_clip(int(cid), status=args["status"])
-            return {"ok": True}, {}
+            if args["status"] not in ("approved", "rejected", "ready"):
+                return {"error": "status must be approved, rejected or ready"}, {}
+            done, missing = [], []
+            for cid in [int(i) for i in args.get("clip_ids") or []]:
+                c = db.one("SELECT render_path FROM clips WHERE id=?", (cid,))
+                (done if c and c["render_path"] else missing).append(cid)
+                if c and c["render_path"]:
+                    db.set_clip(cid, status=args["status"])
+            return {"ok": bool(done), "changed": done, **({"no_such_clip_or_no_video_yet": missing} if missing else {})}, {}
         if name == "choose_layout":
-            db.set_clip(int(args["clip_id"]), layout=args["layout"])
-            return {"ok": True, "layout": args["layout"]}, {}
+            cid = int(args["clip_id"])
+            old = db.one("SELECT * FROM clips WHERE id=?", (cid,))
+            if not old or old["is_compilation"]:
+                return {"error": "no such clip" if not old else "a compilation has no layout of its own"}, {}
+            if args["layout"] not in ("blur", "facecam", "split", "crop", "bubble"):
+                return {"error": "layout must be blur, facecam, split, crop or bubble"}, {}
+            if args["layout"] == "split":
+                from .edit import filler_file
+                if not filler_file():
+                    return {"error": f"split needs your own background gameplay videos in {config.FILLER_DIR}; there are none yet"}, {}
+            if args["layout"] == old["layout"]:
+                return {"ok": True, "layout": args["layout"], "note": "it already has this layout"}, {}
+            db.set_clip(cid, layout=args["layout"], status="rendering")
+            from . import crew
+            crew.redo(cid)
+            return {"ok": True, "layout": args["layout"], "rerendering": True}, {}
         if name == "start_editing":
             from . import crew
             ids = [int(i) for i in args.get("clip_ids") or []]

@@ -1,8 +1,9 @@
 // Shared helpers for every page.
 export const TAURI = window.__TAURI__ && window.__TAURI__.core;
-// Served by the engine (port 8765): talk to that same engine.
+// Served by the engine: talk to that same engine.
 // Built-in copy inside the exe (tauri://, tauri.localhost): talk to the real engine.
-export const API = ["127.0.0.1", "localhost"].includes(location.hostname) ? "" : "http://127.0.0.1:8765";
+export const API = ["127.0.0.1", "localhost"].includes(location.hostname) ? ""
+  : `http://127.0.0.1:${TAURI ? (await TAURI.invoke("engine_info").catch(() => ({}))).port || 8765 : 8765}`;
 export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));

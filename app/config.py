@@ -9,12 +9,14 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("CLIPPERLOCAL_DATA", ROOT / "data"))   # database, logs, logins (private)
-ASSETS = ROOT / "assets"                                          # all videos
+# videos and team memory sit next to the app; with CLIPPERLOCAL_DATA set (tests, a second copy) they stay together over there
+_HOME = DATA if "CLIPPERLOCAL_DATA" in os.environ else ROOT
+ASSETS = _HOME / "assets"                                         # all videos
 SOURCES_DIR = ASSETS / "downloads"
 CLIPS_DIR = ASSETS / "clips"
 EXPORT_DIR = ASSETS / "export"
 FILLER_DIR = ASSETS / "filler"                                    # your own background gameplay
-BRAIN_DIR = ROOT / "brain"                                        # team memory, Markdown (Obsidian-compatible)
+BRAIN_DIR = _HOME / "brain"                                       # team memory, Markdown (Obsidian-compatible)
 UI_DIR = ROOT / "desktop" / "ui"
 PORT = int(os.environ.get("CLIPPERLOCAL_PORT", 8765))
 PHONE_PORT = 8766
@@ -24,7 +26,7 @@ for d in (DATA, SOURCES_DIR, CLIPS_DIR, EXPORT_DIR, FILLER_DIR, BRAIN_DIR, DATA 
 SETTINGS = DATA / "settings.json"  # toggles changed from the app override config.yaml
 
 DEFAULTS = {
-    "team": {"model": "qwen3.5:9b", "parallel": 2, "ctx": 12288},
+    "team": {"model": "qwen3.5:9b", "parallel": 0, "ctx": 12288},
     "autopilot": {"enabled": False, "timezone": "Europe/Istanbul", "window_start": "16:00", "window_end": "22:00",
                   "max_per_account_per_day": 2, "require_italy_box": True, "min_score": 6.0, "gap_minutes": 15, "dry_run": False},
     "network": {"italy_box_proxy": "", "expect_country": "IT", "verify_tab_exit": True},
@@ -60,10 +62,20 @@ def load() -> dict:
 
 
 def clean_login(text) -> str:
-    """'@Name', 'twitch.tv/Name' and 'https://www.twitch.tv/Name?x=1' all mean the Twitch login 'name'."""
+    """'@Name', 'twitch.tv/Name', 'https://www.twitch.tv/Name?x=1' and 'youtube.com/@Name' all mean the name 'name'."""
     s = str(text or "").strip().lower()
-    s = re.sub(r"^(https?://)?(www\.|m\.)?twitch\.tv/", "", s)
+    s = re.sub(r"^(https?://)?(www\.|m\.)?(twitch\.tv|kick\.com|youtube\.com(/c|/user)?)/", "", s)
     return re.sub(r"[^a-z0-9_]", "", s.lstrip("@").split("/")[0].split("?")[0])
+
+
+def channel_link(text) -> str:
+    """The channel's own address when the text is a YouTube or Kick channel link; '' = a Twitch name or link."""
+    s = str(text or "").strip()
+    if m := re.match(r"(?:https?://)?(?:www\.|m\.)?youtube\.com/(@[^/?#\s]+|(?:c|user|channel)/[^/?#\s]+)", s, re.I):
+        return f"https://www.youtube.com/{m[1]}"
+    if m := re.match(r"(?:https?://)?(?:www\.)?kick\.com/([A-Za-z0-9_-]+)", s, re.I):
+        return f"https://kick.com/{m[1].lower()}"
+    return ""
 
 
 def _streamers(from_file) -> list[dict]:

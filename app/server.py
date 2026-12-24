@@ -42,16 +42,15 @@ def _cfg():
 # ------------------------------------------------------------------ status
 @app.get("/api/health")
 def health_ok():
-    return {"ok": True}
+    return {"ok": True, "app": "ClipperLocal"}  # the desktop app checks the name: another program may use this port
 
 
 @app.get("/api/status")
 def status():
     cfg = _cfg()
-    tw = cfg.get("twitch") or {}
     return {"config_file": "config.yaml" if (config.ROOT / "config.yaml").exists() else "config.example.yaml",
             "ffmpeg": bool(shutil.which("ffmpeg")), "ollama": llm.available(cfg), "model": cfg["team"]["model"],
-            "twitch": bool(tw.get("client_id") and tw.get("client_secret")),
+            "twitch": discover.connected(cfg),
             "monetization_mode": bool((cfg.get("clipping") or {}).get("monetization_mode")),
             "layout": (cfg.get("render") or {}).get("layout", "blur"), "queue": pipeline.queue_size(),
             "channels": channels.all_channels(cfg), "streamers": [s.get("name") for s in cfg.get("streamers") or []],
@@ -208,6 +207,9 @@ def set_setting(s: Setting):
     if (s.section, s.key) not in SETTABLE:
         raise HTTPException(400, "not changeable from the app")
     config.save_setting(s.section, s.key, s.value)
+    if (s.section, s.key) == ("team", "parallel"):
+        from . import winenv
+        winenv.save_ollama_settings(int(s.value))
     return {"ok": True}
 
 
@@ -387,23 +389,17 @@ class Streamer(BaseModel):
 @app.get("/api/streamers")
 def list_streamers():
     return [{"name": s["name"], "credit": s.get("credit") or "", "allowed": s.get("allowed") or db.PLATFORMS,
-             "campaign": s.get("campaign") or "", "origin": s.get("origin", "file")} for s in _cfg().get("streamers") or []]
+             "campaign": s.get("campaign") or "", "site": discover._site(_cfg(), s["name"])[0], "origin": s.get("origin", "file")} for s in _cfg().get("streamers") or []]
 
 
 @app.post("/api/streamers")
 def add_streamer(s: Streamer):
-    name = config.clean_login(s.name)
-    if not name:
-        raise HTTPException(400, "Type the streamer's Twitch name or channel link.")
-    cfg = _cfg()
     try:
-        exists = bool(discover.user(cfg, name))
-    except Exception:
-        exists = None  # Twitch not connected or unreachable: take the operator's word
-    if exists is False:
-        raise HTTPException(400, f"Twitch has no channel called '{name}'. Check the spelling.")
-    db.save_streamer(name, s.credit.strip() or f"twitch.tv/{name}", s.allowed)
-    return {"ok": True, "name": name}
+        ch = discover.check_channel(_cfg(), s.name)
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+    db.save_streamer(ch["name"], s.credit.strip() or ch["credit"], s.allowed, ch["link"])
+    return {"ok": True, "name": ch["name"]}
 
 
 @app.delete("/api/streamers/{name}")
@@ -440,32 +436,19 @@ class NewSource(BaseModel):
     title: str = ""
     start: float | None = None
     end: float | None = None
+    length: float | None = None     # how many seconds to take when there's no end
+    duration: float | None = None   # the whole video's length, when a search already told
     minutes: int | None = None
 
 
 @app.post("/api/sources")
 def add_source(s: NewSource):
-    cfg = _cfg()
-    url, kind, streamer, minutes = s.url.strip(), s.kind, config.clean_login(s.streamer), s.minutes
-    if kind != "file":
-        if not url.lower().startswith(("http://", "https://")):
-            raise HTTPException(400, "Paste the full link, starting with https://")
-        seen_kind, seen_streamer = discover.identify(cfg, url)
-        kind, streamer = kind or seen_kind, seen_streamer or streamer
-        if not streamer:
-            raise HTTPException(400, "I can't tell whose video this is. Pick the streamer next to the link.")
-        if cfg.get("only_listed_streamers", True) and not config.streamer(cfg, streamer):
-            raise HTTPException(400, f"'{streamer}' isn't on your streamer list. Add them on the Find videos page first.")
-        if kind == "live":
-            minutes = minutes or 20
-    start, end, part = s.start, s.end, ""
-    if kind == "vod":
-        start, end = discover.vod_window(url, start, end)
-        if end is not None:
-            part = f"{discover.clock(start or 0)} to {discover.clock(end)}"
-    sid = db.add_source(url, kind, streamer, s.title, {"start": start, "end": end, "minutes": minutes})
-    pipeline.submit(pipeline.process_source, sid)
-    return {"id": sid, "streamer": streamer, "kind": kind, "part": part}
+    try:
+        added = discover.add(_cfg(), s.url, s.kind, s.streamer, s.title, s.start, s.end, s.length, s.duration, s.minutes)
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+    pipeline.submit(pipeline.process_source, added["id"])
+    return added
 
 
 @app.get("/api/sources")
@@ -519,21 +502,28 @@ def edit_clip(cid: int, e: ClipEdit):
     if not old:
         raise HTTPException(404)
     changes = {k: v for k, v in e.model_dump().items() if v is not None}
+    for k in ("start", "end"):  # the screen shows tenths of a second: the same cut, rounded, is not a change
+        if k in changes and abs(changes[k] - (old[k] or 0)) < 0.06:
+            del changes[k]
+    if "layout" in changes and changes["layout"] == (old["layout"] or ""):
+        del changes["layout"]
+    if ("start" in changes or "end" in changes) and not old["is_compilation"]:
+        if problem := pipeline.check_cut(old, changes.get("start"), changes.get("end")):
+            raise HTTPException(400, problem)
+    needs = any(k in changes and changes[k] != old[k] for k in ("hook", "start", "end", "layout")) and not old["is_compilation"]
+    status = changes.get("status") or old["status"]
+    if needs:
+        changes["status"] = "rendering"
     db.set_clip(cid, **changes)
-    needs = any(k in changes and changes[k] != old[k] for k in ("hook", "start", "end", "layout"))
-    if needs and not old["is_compilation"]:
-        if old["editor"]:
-            role = crew.ROLE_OF.get(old["editor"], crew.A)
-            stop.spawn("production", crew.edit_one, cid, role, changes.get("layout") or old["layout"] or None)
-        else:
-            pipeline.submit(pipeline.rerender, cid)
+    if needs:  # an approved clip stays approved when the operator changes it
+        crew.redo(cid, then=status if status in ("approved", "posted", "rejected") else "")
     return {"ok": True, "rerender": needs}
 
 
 @app.post("/api/compilation")
 def compile_(i: Ids):
     if len(i.clip_ids) < 2:
-        raise HTTPException(400, "Pick at least 2 clips")
+        raise HTTPException(400, "Tick at least 2 clips first")
     pipeline.submit(pipeline.make_compilation, i.clip_ids)
     return {"ok": True}
 
@@ -564,7 +554,10 @@ def mark_posted(cid: int, p: Posted):
 
 @app.post("/api/clips/{cid}/export")
 def export(cid: int):
-    return {"path": str(pipeline.export(cid))}
+    try:
+        return {"path": str(pipeline.export(cid))}
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/clips/{cid}/phone")
@@ -970,7 +963,7 @@ def main():
     cfg = config.load()
     from . import winenv
     threading.Thread(target=winenv.ensure_ollama, kwargs={"url": cfg["llm"].get("ollama_url", "http://127.0.0.1:11434"),
-                                                         "parallel": int(cfg["team"].get("parallel") or 2)},
+                                                         "parallel": int(cfg["team"].get("parallel") or 0)},
                      daemon=True).start()
     if "--no-workers" not in sys.argv:
         health.start()

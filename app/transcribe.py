@@ -1,4 +1,5 @@
 """Local speech-to-text with faster-whisper (word timestamps for captions)."""
+import gc
 import json
 import subprocess
 from pathlib import Path
@@ -26,10 +27,18 @@ def _load(cfg):
             except Exception:
                 device = "cpu"
         if ctype == "auto":
-            ctype = "float16" if device == "cuda" else "int8"
+            from .winenv import vram_gb
+            # small cards share their memory with the AI model: the compact version fits next to it and is as accurate
+            ctype = "int8" if device != "cuda" else "float16" if vram_gb() >= 11.5 else "int8_float16"
         _model["m"] = WhisperModel(key[0], device=device, compute_type=ctype)
         _model["key"] = key
     return _model["m"]
+
+
+def _release():
+    """Gives the graphics memory back, or the AI model would be pushed out of it (loading again takes 2-3 seconds)."""
+    _model.update(key=None, m=None)
+    gc.collect()
 
 
 def audio_samples(video: Path) -> np.ndarray:
@@ -55,8 +64,13 @@ def transcribe(cfg, video: Path, check=lambda: None) -> list[dict]:
         if _gpu["broken"] or not any(w in str(e).lower() for w in ("cuda", "cublas", "cudnn")):
             raise
         print(f"captions: the graphics card can't be used ({e}); switching to the processor")
-        _gpu["broken"], _model["key"] = True, None
+        _release()
+        _gpu["broken"] = True
         out = _run(_load(cfg), samples, lang, check)
+        if "out of memory" in str(e).lower():  # full right now, not unusable: try it again for the next video
+            _gpu["broken"] = False
+    finally:
+        _release()
     cache.write_text(json.dumps(out), encoding="utf-8")
     return out
 

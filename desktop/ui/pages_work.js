@@ -81,7 +81,6 @@ export const crew = {
     this.room = chatRoom($("[data-room]", el), "production", { placeholder: "Talk to the crew… @A or @B for one of them",
       suggestions: ["Hunt today's best GTA 6 moments from our streamers", "@B research how top GTA 6 clip pages edit this week", "Use split-screen when the clip has slow parts"] });
     $("[data-hunt]", el).onclick = async () => {
-      if (!state.status?.twitch) return toast("Connect Twitch first (Setup check).");
       if (!(state.status?.streamers || []).length) { location.hash = "#/find"; return toast("Add at least one streamer first."); }
       if (await guard(() => post("/api/crew/hunt", {}))) { toast("Hunt started. The crew reports in the room. Press Stop to interrupt."); this.room.reload(); }
     };
@@ -144,7 +143,7 @@ export const review = {
       if (t.dataset.quick) { $("[data-fb]", card).value = t.dataset.quick; saveDraft($("[data-fb]", card)); }
       if (t.dataset.send != null) { const text = $("[data-fb]", card).value.trim(); if (!text) return toast("Write the feedback first");
         if (await guard(() => post("/api/crew/feedback", { clip_id: id, text }))) { clearDrafts($("[data-fb]", card)); toast("Sent. The crew re-edits it."); } }
-      if (t.dataset.ok != null) { await guard(() => api(`/api/clips/${id}`, { method: "PATCH", body: { status: "approved" } })); toast("Approved. It goes into the next publish plan."); this.refresh(el, true); }
+      if (t.dataset.ok != null && await guard(() => api(`/api/clips/${id}`, { method: "PATCH", body: { status: "approved" } }))) { toast("Approved. It goes into the next publish plan."); this.refresh(el, true); }
     });
   },
 };
@@ -222,14 +221,14 @@ export const clips = {
       const id = this.sel;
       const vals = () => Object.fromEntries($$("[data-k]", el).map((i) => [i.dataset.k, i.type === "number" ? +i.value : i.value]));
       if (t.dataset.save != null) { const r = await guard(() => api(`/api/clips/${id}`, { method: "PATCH", body: vals() })); if (r) toast(r.rerender ? "Saved, re-rendering…" : "Saved"); }
-      if (t.dataset.st) { await guard(() => api(`/api/clips/${id}`, { method: "PATCH", body: { ...vals(), status: t.dataset.st } })); this.refresh(el, true); }
+      if (t.dataset.st) { if (await guard(() => api(`/api/clips/${id}`, { method: "PATCH", body: { ...vals(), status: t.dataset.st } }))) { toast(`#${id} ${t.dataset.st}`); this.sel = null; this.refresh(el, true); } }
       if (t.dataset.pub != null) { const chs = $$("[data-ch]:checked", el).map((x) => x.value); if (!chs.length) return toast("Tick at least one account");
         if (!confirm(`Publish #${id} to ${chs.join(", ")} now? The crew posts it in each account.`)) return;
-        await guard(() => post(`/api/clips/${id}/publish`, { channels: chs })); toast("The crew is publishing it. Watch on the Browser page."); }
+        if (await guard(() => post(`/api/clips/${id}/publish`, { channels: chs }))) toast("The crew is publishing it. Watch on the Browser page."); }
       if (t.dataset.qr != null) { const r = await guard(() => post(`/api/clips/${id}/phone`)); if (r) { const { modal } = await import("./core.js"); modal(`<h3>Send #${id} to your phone</h3><div class="qr" style="margin:auto">${r.qr_svg}</div><p class="small mut">Same Wi-Fi. Link valid ${r.expires_in_min} min.</p><button class="btn" onclick="document.getElementById('modal').classList.add('hidden')">Close</button>`); } }
       if (t.dataset.export != null) { const r = await guard(() => post(`/api/clips/${id}/export`)); if (r) reveal(r.path); }
-      if (t.dataset.comp != null) { const ids = $$("[data-tick]:checked", el).map((x) => +x.value); await guard(() => post("/api/compilation", { clip_ids: ids })); toast("Building the compilation…"); }
-      if (t.dataset.edit != null) { const ids = $$("[data-tick]:checked", el).map((x) => +x.value); if (!ids.length) return toast("Tick clips first"); await guard(() => post("/api/crew/edit", { clip_ids: ids })); toast("The crew is editing them, two at a time."); }
+      if (t.dataset.comp != null) { const ids = $$("[data-tick]:checked", el).map((x) => +x.value); if (await guard(() => post("/api/compilation", { clip_ids: ids }))) toast("Building the compilation…"); }
+      if (t.dataset.edit != null) { const ids = $$("[data-tick]:checked", el).map((x) => +x.value); if (!ids.length) return toast("Tick clips first"); if (await guard(() => post("/api/crew/edit", { clip_ids: ids }))) toast("The crew is editing them, two at a time."); }
     });
   },
 };

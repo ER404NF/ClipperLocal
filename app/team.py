@@ -197,6 +197,15 @@ def ask_json(system: str, user: str, images: list | None = None, role: str | Non
     return json.loads(found.group(0) if found else text)
 
 
+def _unfinished(text: str) -> bool:
+    """Small models sometimes say "Let me check the clips:" and end their turn without doing it, or answer nothing at all."""
+    text = text.strip()
+    if not text or text.endswith((":", "...", "…")):
+        return True
+    last = re.split(r"(?<=[.!?])\s+|\n", text)[-1]
+    return bool(re.match(r"(now,? |first,? |next,? |ok(ay)?,? )?(let me|i'll now|i will now|i'm going to)\b(?! know)", last, re.I))
+
+
 def run(role: str, user_text: str | None = None, room: str | None = None, max_steps: int = 8) -> None:
     """One turn for one agent: reads the room, may call tools, posts its answer in the room."""
     from . import tools  # late import: tools import crews which import team
@@ -205,6 +214,8 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
     if user_text is not None:
         db.add_chat("user", user_text, room=room)
     schemas = tools.schemas_for(role)
+    push: list[dict] = []  # said once to a model that announced a step and didn't do it; never shown in the chat
+    pushed = False
     for _ in range(max_steps):
         stop.check()
         query = user_text or (db.one("SELECT content FROM chat WHERE room=? AND thread=? ORDER BY id DESC LIMIT 1", (room, db.thread_of(room))) or {}).get("content", "")
@@ -214,7 +225,8 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
         extra = tools.context_for(role)
         system = sys + ("\n\nCurrent state:\n" + extra if extra else "")
         room_for_history = int(model_for(role)[1] * 3.3) - len(system) - len(json.dumps(schemas)) - 3000
-        msgs = [{"role": "system", "content": system}] + _fit(_history(room, role), room_for_history)
+        msgs = [{"role": "system", "content": system}] + _fit(_history(room, role), room_for_history) + push
+        push = []
         try:
             m = call_model(msgs, schemas, role=role)
         except requests.ConnectionError:
@@ -225,6 +237,12 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
             db.add_chat("assistant", f"AI error: {e}", {"error": True}, room=room, author=r["name"])
             return
         calls = m.get("tool_calls") or []
+        if not calls and not pushed and _unfinished(m["content"] or ""):
+            pushed = True
+            push = [{"role": "assistant", "content": m["content"] or "..."},
+                    {"role": "user", "content": "You ended your turn without doing that step. Call the tool for it now. If no tool is "
+                                                "needed, give your full final answer."}]
+            continue
         if not calls:
             db.add_chat("assistant", m["content"] or "(no answer)", room=room, author=r["name"])
             return
@@ -251,14 +269,16 @@ def run(role: str, user_text: str | None = None, room: str | None = None, max_st
 
 
 def pick_responder(room: str, text: str) -> str:
-    """Who answers a message in a crew room: @mentions win, otherwise the lead."""
+    """Who answers a message in a crew room: @mentions win, then the first one called by name, otherwise the lead."""
     low = text.lower()
     for k in TEAM_OF_ROOM[room]:
         n = ROLES[k]["name"].lower()
         short = n.split()[-1]
         if f"@{n.replace(' ', '')}" in low.replace(" ", "") or f"@{short}" in low:
             return k
-    return TEAM_OF_ROOM[room][0]
+    # "Clipper B, what do you think?" is for B; "drop Clipper B's clip" isn't
+    named = [(m.start(), k) for k in TEAM_OF_ROOM[room] if (m := re.search(rf"\b{re.escape(ROLES[k]['name'].lower())}\b(?!['’]s)", low))]
+    return min(named)[1] if named else TEAM_OF_ROOM[room][0]
 
 
 def say(room: str, text: str) -> int:

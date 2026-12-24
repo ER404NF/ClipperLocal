@@ -11,14 +11,16 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use tauri::{
     LogicalPosition, LogicalSize, Manager, RunEvent, State, WebviewBuilder, WebviewUrl, WindowEvent,
 };
 
-const ENGINE_PORT: u16 = 8765;
+// 8765 normally. When another program already uses it, the next free one (capabilities/default.json lists the same four).
+const ENGINE_PORTS: [u16; 4] = [8765, 8775, 8785, 8795];
+static ENGINE_PORT: OnceLock<u16> = OnceLock::new();
 const STRIP_H: f64 = 46.0;
 
 #[derive(Clone, serde::Deserialize, Debug)]
@@ -76,13 +78,25 @@ fn python_path(root: &Path) -> PathBuf {
     }
 }
 
+fn engine_port() -> u16 {
+    *ENGINE_PORT.get_or_init(|| {
+        let ours = ENGINE_PORTS.iter().find(|p| engine_on(**p));
+        *ours.or_else(|| ENGINE_PORTS.iter().find(|p| !port_open(**p))).unwrap_or(&ENGINE_PORTS[0])
+    })
+}
+
+/// Is it really our engine that answers there, and not another program?
+fn engine_on(port: u16) -> bool {
+    port_open(port) && http_get(port, "/api/health").is_some_and(|b| b.contains("\"ClipperLocal\""))
+}
+
 fn port_open(port: u16) -> bool {
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
 fn start_engine(root: &Path) -> Option<Child> {
-    if port_open(ENGINE_PORT) {
+    if port_open(engine_port()) {
         return None;
     }
     let data = root.join("data");
@@ -91,6 +105,7 @@ fn start_engine(root: &Path) -> Option<Child> {
     let mut cmd = Command::new(python_path(root));
     cmd.args(["-m", "app.server", "--no-browser"])
         .current_dir(root)
+        .env("CLIPPERLOCAL_PORT", engine_port().to_string())
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8");
     match log.and_then(|l| l.try_clone().ok().map(|c| (l, c))) {
@@ -111,7 +126,7 @@ fn start_engine(root: &Path) -> Option<Child> {
 
 /// Minimal HTTP POST (empty body) to the local engine.
 fn engine_post(path: &str) -> bool {
-    let addr: SocketAddr = ([127, 0, 0, 1], ENGINE_PORT).into();
+    let addr: SocketAddr = ([127, 0, 0, 1], engine_port()).into();
     let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else { return false };
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let ok = write!(s, "POST {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").is_ok();
@@ -122,7 +137,11 @@ fn engine_post(path: &str) -> bool {
 
 /// Minimal HTTP GET to the local engine (no extra dependencies).
 fn engine_get(path: &str) -> Option<String> {
-    let addr: SocketAddr = ([127, 0, 0, 1], ENGINE_PORT).into();
+    http_get(engine_port(), path)
+}
+
+fn http_get(port: u16, path: &str) -> Option<String> {
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     write!(s, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").ok()?;
@@ -291,8 +310,8 @@ struct EngineInfo {
 fn engine_info(state: State<AppState>) -> EngineInfo {
     EngineInfo {
         root: state.root.as_ref().map(|r| r.display().to_string()),
-        port: ENGINE_PORT,
-        running: port_open(ENGINE_PORT),
+        port: engine_port(),
+        running: engine_on(engine_port()),
     }
 }
 
@@ -311,7 +330,7 @@ fn restart_engine(state: State<AppState>) -> Result<(), String> {
         }
     }
     for _ in 0..20 {
-        if !port_open(ENGINE_PORT) {
+        if !port_open(engine_port()) {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -431,9 +450,9 @@ fn main() {
             let h = app.handle().clone();
             std::thread::spawn(move || {
                 for _ in 0..240 {
-                    if port_open(ENGINE_PORT) && engine_get("/api/health").is_some() {
+                    if engine_on(engine_port()) {
                         if let Some(w) = h.get_webview_window("main") {
-                            if let Ok(url) = format!("http://127.0.0.1:{ENGINE_PORT}/").parse() {
+                            if let Ok(url) = format!("http://127.0.0.1:{}/", engine_port()).parse() {
                                 let _ = w.navigate(url);
                             }
                         }

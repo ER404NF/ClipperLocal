@@ -40,7 +40,7 @@ function renderSys() {
   const flag = su.pending ? "" : n
     ? `<a href="#/setup" class="flag ${su.required_fail ? "bad" : "warn"}"><b>⚑ ${n} thing${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} setup</b><span>Click to see what's missing and fix it</span></a>`
     : `<a href="#/setup" class="flag ok"><b>✓ Everything is set up</b></a>`;
-  $("#sys").innerHTML = flag + line(s.ollama, `AI · ${s.model || ""}`) + line(s.twitch, "Twitch API") + line(nb.ok, nb.ok ? `Italy box · ${nb.city || "online"}` : "Italy box offline")
+  $("#sys").innerHTML = flag + line(s.ollama, `AI · ${s.model || ""}`) + (s.twitch ? line(true, "Twitch key saved") : "") + line(nb.ok, nb.ok ? `Italy box · ${nb.city || "online"}` : "Italy box offline")
     + line(s.ffmpeg, "ffmpeg") + `<div style="border:1px solid var(--line3);border-radius:6px;padding:3px 8px;align-self:flex-start;color:var(--paper)">${s.monetization_mode ? "Monetization · 61–90s" : "Campaign mode · 20–60s"}</div>`;
 }
 
