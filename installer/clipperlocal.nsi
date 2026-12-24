@@ -110,7 +110,7 @@ FunctionEnd
 
 Function StopRunningApp
   ; ask a running engine to stop (so its files aren't locked), then close the app window
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8765/api/shutdown -TimeoutSec 3 | Out-Null } catch {}"'
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "foreach ($$p in 8765,8775,8785,8795) { try { $$h = Invoke-RestMethod -Uri http://127.0.0.1:$$p/api/health -TimeoutSec 2; if ($$h.app -like $\'ClipperLocal$\' -or ($$p -eq 8765 -and $$h.ok -eq $$true)) { Invoke-RestMethod -Method Post -Uri http://127.0.0.1:$$p/api/shutdown -TimeoutSec 3 | Out-Null } } catch {} }"'
   Pop $0
   nsExec::ExecToLog 'taskkill /F /IM ClipperLocal.exe'
   Pop $0
@@ -173,7 +173,7 @@ Section "ClipperLocal" SecMain
 SectionEnd
 
 Section "Uninstall"
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8765/api/shutdown -TimeoutSec 3 | Out-Null } catch {}"'
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "foreach ($$p in 8765,8775,8785,8795) { try { $$h = Invoke-RestMethod -Uri http://127.0.0.1:$$p/api/health -TimeoutSec 2; if ($$h.app -like $\'ClipperLocal$\' -or ($$p -eq 8765 -and $$h.ok -eq $$true)) { Invoke-RestMethod -Method Post -Uri http://127.0.0.1:$$p/api/shutdown -TimeoutSec 3 | Out-Null } } catch {} }"'
   Pop $0
   nsExec::ExecToLog 'taskkill /F /IM ClipperLocal.exe'
   Pop $0

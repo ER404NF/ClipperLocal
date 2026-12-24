@@ -212,8 +212,9 @@ def step_ollama():
         raise StepFailed("Install Ollama from https://ollama.com/download, then run this again")
     else:
         _download_ollama()
-    if WINDOWS:  # lets two agents think at once, also for the Ollama tray app after its next start
-        subprocess.run(["setx", "OLLAMA_NUM_PARALLEL", "2"], capture_output=True)
+    if WINDOWS and winenv.save_ollama_settings() and winenv._ollama_up("http://127.0.0.1:11434"):
+        say("  Ollama: restarting it with the right settings for this graphics card")
+        winenv.restart_ollama()
     if not winenv.ensure_ollama(wait=40):
         own = TOOLS / "ollama" / "ollama.exe"
         if WINDOWS and not own.exists():
@@ -227,13 +228,8 @@ def step_ollama():
 
 
 def _hardware() -> tuple[float, float]:
-    vram = 0.0
-    try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=15).stdout
-        vram = max(float(x) for x in out.split()) / 1024 if out.strip() else 0.0
-    except Exception:
-        pass
+    from app import winenv
+    vram = winenv.vram_gb()
     ram = 0.0
     if WINDOWS:
         class MS(ctypes.Structure):

@@ -1,34 +1,15 @@
 """Finds the best moments: loud audio + fast/excited speech -> candidate windows,
 then the local LLM reads each window's transcript and scores it."""
-import subprocess
 from pathlib import Path
+
 import numpy as np
 
 from . import llm
+from .download import loudness_per_second
 from .transcribe import text_between
 
 EXCITE = ("!", "oh my god", "no way", "what the", "bro", "let's go", "lets go", "yo ", "bruh",
           "wtf", "holy", "chat", "run", "help", "noo", "ahh")
-
-
-def loudness_per_second(video: Path) -> np.ndarray:
-    """RMS loudness in dB for every second of audio (streamed, low memory)."""
-    sr = 8000
-    p = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-i", str(video), "-vn", "-ac", "1", "-ar", str(sr),
-         "-f", "s16le", "-"],
-        stdout=subprocess.PIPE,
-    )
-    vals = []
-    while True:
-        buf = p.stdout.read(sr * 2)
-        if not buf:
-            break
-        a = np.frombuffer(buf, dtype=np.int16).astype(np.float32)
-        rms = np.sqrt(np.mean(a * a) + 1e-9)
-        vals.append(20 * np.log10(rms + 1e-9))
-    p.wait()
-    return np.array(vals or [0.0])
 
 
 def _z(x: np.ndarray) -> np.ndarray:
@@ -58,16 +39,23 @@ def lengths(cfg) -> tuple[float, float]:
 
 
 def find(cfg, video: Path, duration: float, segments: list[dict], streamer: str,
-         progress=lambda m: None) -> list[dict]:
+         progress=lambda m: None, game_at=lambda t: "", title: str = "", skip=()) -> list[dict]:
+    """game_at(second in this video) = the game being played there ('' = not known).
+    skip = [(start, end)] that can't be used, e.g. an ad screen."""
     c = cfg.get("clipping") or {}
     k = int(c.get("clips_per_source", 5))
     min_len, max_len = lengths(cfg)
 
     # Short source (a Twitch clip): the whole thing is the clip.
     if duration <= max_len + 5:
-        text = text_between(segments, 0, duration)
-        meta = llm.score_window(cfg, streamer, text, "already clipped by viewers")
-        return [{"start": 0.0, "end": duration, **meta, "score": meta.get("score", 0)}]
+        start, end = 0.0, duration
+        for a, b in skip:  # the longer side of it
+            start, end = (min(b, duration), end) if duration - b >= a else (start, a)
+        if end - start < 5:
+            return []
+        text = text_between(segments, start, end)
+        meta = llm.score_window(cfg, streamer, text, "a short video, used whole", game_at((start + end) / 2), title)
+        return [{"start": start, "end": end, **meta, "score": meta.get("score", 0)}]
 
     progress("measuring audio")
     loud = loudness_per_second(video)
@@ -87,11 +75,14 @@ def find(cfg, video: Path, duration: float, segments: list[dict], streamer: str,
     signal = _z(_smooth(loud, 3)) + 0.5 * _z(_smooth(rate, 5)) + 0.7 * _smooth(excite, 5)
     target = (min_len + max_len) / 2
 
+    for a, b in skip:
+        signal[int(a):int(np.ceil(b))] = -np.inf
+
     # Pick peaks, keeping them at least one clip-length apart.
     order = np.argsort(-signal)
     peaks = []
     for i in order:
-        if all(abs(i - p) > target for p in peaks):
+        if np.isfinite(signal[i]) and all(abs(i - p) > target for p in peaks):
             peaks.append(int(i))
         if len(peaks) >= min(k * 3, 15):
             break
@@ -107,15 +98,22 @@ def find(cfg, video: Path, duration: float, segments: list[dict], streamer: str,
             end = min(duration, start + min_len)
         if end - start > max_len:
             end = start + max_len
+        for a, b in skip:  # keep the cut on the peak's own side
+            if start < b and end > a:
+                start, end = (b, min(duration, max(end, b + min_len))) if p >= b else (max(0.0, min(start, a - min_len)), a)
+        if end - start < min_len - 1:
+            continue
         text = text_between(segments, start, end)
         sig = float(signal[p]) / (sig_max + 1e-6)
         progress(f"AI scoring moment {idx + 1}/{len(peaks)}")
         meta = llm.score_window(
             cfg, streamer, text,
             f"audio/excitement peak strength {sig:.2f} (1.0 = loudest moment of the stream)",
+            game_at((start + end) / 2), title,
         )
         cands.append({"start": start, "end": end, **meta,
-                      "score": float(meta.get("score", 0)) + 3 * max(sig, 0)})
+                      # out of 10: mostly the AI's judgement, partly how loud and excited the moment is
+                      "score": round(0.75 * float(meta.get("score", 0)) + 2.5 * min(max(sig, 0), 1), 1)})
 
     cands.sort(key=lambda x: -x["score"])
     return cands[:k]

@@ -25,7 +25,7 @@ def _esc(text: str) -> str:
     return (text or "").replace("\\", "/").replace("{", "(").replace("}", ")").replace("\n", " ").strip()
 
 
-def _ass_header(hook_margin: int, cap_margin: int) -> str:
+def _ass_header(hook_margin: int, cap_margin: int, caption_size: float = 1) -> str:
     # Colours are &HAABBGGRR
     return f"""[Script Info]
 ScriptType: v4.00+
@@ -35,7 +35,7 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,Arial,84,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,2,2,60,60,{cap_margin},1
+Style: Cap,Arial,{round(84 * caption_size)},&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,2,2,60,60,{cap_margin},1
 Style: Hook,Arial,62,&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,3,14,0,8,80,80,{hook_margin},1
 Style: Small,Arial,34,&H40FFFFFF,&H00FFFFFF,&H80000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,40,40,70,1
 Style: Num,Arial,120,&H0000E5FF,&H00000000,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,8,3,7,50,50,50,1
@@ -71,13 +71,13 @@ SAFE = {"tiktok": (230, 520), "reels": (270, 560), "shorts": (230, 470), None: (
 
 
 def write_ass(path: Path, length: float, hook: str, words: list[dict], offset: float,
-              footer: str, layout: str, captions: bool, platform: str | None = None):
+              footer: str, layout: str, captions: bool, platform: str | None = None, caption_size: float = 1):
     hook_margin, cap_margin = SAFE.get(platform, SAFE[None])
     if layout == "facecam":
         hook_margin = max(hook_margin, 680)
     if layout == "split":
         cap_margin = 990  # captions sit on the seam between stream and filler
-    lines = [_ass_header(hook_margin, cap_margin)]
+    lines = [_ass_header(hook_margin, cap_margin, caption_size)]
     if hook:
         lines.append(f"Dialogue: 2,{_ts(0)},{_ts(min(length, 4.5))},Hook,,0,0,0,,{_esc(hook)}")
     if captions:
@@ -87,6 +87,20 @@ def write_ass(path: Path, length: float, hook: str, words: list[dict], offset: f
     if footer:
         lines.append(f"Dialogue: 0,{_ts(0)},{_ts(length)},Small,,0,0,0,,{_esc(footer)}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+DEFAULT_CAM = {"x": 0.0, "y": 0.0, "w": 0.25, "h": 0.28}
+
+
+def cam_region(cfg, source: Path, start: float, end: float, layout: str) -> dict | None:
+    """Where the streamer's camera is, for the facecam and bubble layouts. A position set in config.yaml wins; otherwise the
+    app looks for the face. None = no camera in this clip."""
+    own = (cfg.get("render") or {}).get("facecam") or {}
+    if own and any(abs(float(own.get(k, d)) - d) > 0.001 for k, d in DEFAULT_CAM.items()):
+        return {k: float(own.get(k, d)) for k, d in DEFAULT_CAM.items()}
+    from . import cam
+    found = cam.find(source, start, end)
+    return cam.region(found, 1.0 if layout == "bubble" else W / 640) if found else None
 
 
 def _filter(layout: str, fc: dict) -> str:
@@ -117,8 +131,9 @@ def _filter(layout: str, fc: dict) -> str:
         )
     return (
         "[0:v]split=2[a][b];"
-        f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=25:2,"
-        "eq=brightness=-0.10,setsar=1[bg];"
+        # blurred small and scaled up: looks the same as blurring it full size and renders 3 times faster
+        f"[a]scale={W // 4}:{H // 4}:force_original_aspect_ratio=increase,crop={W // 4}:{H // 4},boxblur=6:2,"
+        f"eq=brightness=-0.10,scale={W}:{H}:flags=bilinear,setsar=1[bg];"
         f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease,setsar=1[fg];"
         "[bg][fg]overlay=(W-w)/2:(H-h)/2,ass=subs.ass[v]"
     )
@@ -138,12 +153,19 @@ ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "y
 
 def render(cfg, source: Path, start: float, end: float, out_dir: Path, hook: str,
            words: list[dict], credit: str = "", layout: str | None = None, platform: str | None = None,
-           out_name: str = "final.mp4") -> Path:
+           out_name: str = "final.mp4", caption_size: float = 1) -> Path:
     r = cfg.get("render") or {}
     layout = layout or r.get("layout", "blur")
     filler = filler_file() if layout == "split" else None
     if layout == "split" and not filler:
         layout = "blur"  # no filler footage yet: fall back
+    if layout in ("facecam", "bubble"):
+        place = cam_region(cfg, source, start, end, layout)
+        if place:
+            r = {**r, "facecam": place}
+            cfg = {**cfg, "render": r}
+        else:
+            layout = "blur"  # no camera to show: a corner of the game would be there instead
     out_dir.mkdir(parents=True, exist_ok=True)
     if r.get("engine") == "remotion":  # optional animated engine; any problem falls back to ffmpeg below
         try:
@@ -155,10 +177,10 @@ def render(cfg, source: Path, start: float, end: float, out_dir: Path, hook: str
             db.log("edit", "Editor", out_name, f"Remotion didn't work, used ffmpeg instead: {str(e)[:160]}", "retry")
     length = end - start
     footer = " | ".join(x for x in (credit, r.get("watermark", "")) if x)
-    write_ass(out_dir / "subs.ass", length, hook, words, start, footer, layout, r.get("captions", True), platform)
+    write_ass(out_dir / "subs.ass", length, hook, words, start, footer, layout, r.get("captions", True), platform, caption_size)
 
     out = out_dir / out_name
-    cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", str(source.resolve())]
+    cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", str(source.resolve())]
     n_inputs = 1
     if filler:
         cmd += ["-stream_loop", "-1", "-t", f"{length:.3f}", "-i", str(filler.resolve())]
@@ -169,7 +191,7 @@ def render(cfg, source: Path, start: float, end: float, out_dir: Path, hook: str
         audio_map = f"{n_inputs}:a:0"
     cmd += ["-filter_complex", _filter(layout, r.get("facecam") or {}),
             "-map", "[v]", "-map", audio_map, *ENCODE, "-shortest", out_name]
-    p = subprocess.run(cmd, cwd=out_dir, capture_output=True, text=True)
+    p = subprocess.run(cmd, cwd=out_dir, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if p.returncode != 0 or not out.exists():
         raise RuntimeError(f"ffmpeg failed: {p.stderr[-800:]}")
     return out
@@ -194,9 +216,9 @@ def compilation(clip_paths: list[Path], out_dir: Path, hook: str, footer: str = 
     if footer:
         lines.append(f"Dialogue: 0,{_ts(0)},{_ts(total)},Small,,0,0,0,,{_esc(footer)}")
     (out_dir / "subs.ass").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    cmd = ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", "list.txt",
+    cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", "list.txt",
            "-vf", "ass=subs.ass", *ENCODE, "final.mp4"]
-    p = subprocess.run(cmd, cwd=out_dir, capture_output=True, text=True)
+    p = subprocess.run(cmd, cwd=out_dir, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if p.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {p.stderr[-800:]}")
     return out_dir / "final.mp4"

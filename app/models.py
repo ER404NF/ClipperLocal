@@ -84,7 +84,7 @@ def overview() -> dict:
     from .team import ROLES
     from .tools import ALLOWED
     cfg = config.load()
-    return {"team_model": cfg["team"]["model"], "parallel": cfg["team"].get("parallel", 2), "installed": installed(),
+    return {"team_model": cfg["team"]["model"], "parallel": cfg["team"].get("parallel") or 0, "installed": installed(),
             "suggested": SUGGESTED, "pulls": PULLS, "gpu": gpu(),
             "roles": [{"key": k, "name": r["name"], "team": r["team"], "job": r["job"], "refuses": r["refuses"],
                        "tools": len(ALLOWED[k])} for k, r in ROLES.items()],

@@ -104,7 +104,7 @@ export const formats = {
 export const models = {
   render(el) {
     el.innerHTML = header("AI models", "One local model runs the Agent and the production crew. Each agent has its own job, rules and brain access.", `<span class="small" data-ol></span>`) +
-      `<div class="page"><div class="pagepad" data-body></div></div>`;
+      `<div class="page"><div class="pagepad" data-body><span class="small mut">Loading…</span></div></div>`;
     this.refresh(el, true);
   },
   async refresh(el, force) {
@@ -117,7 +117,7 @@ export const models = {
         <label class="f" style="flex:1 1 220px">Agent + production crew<select data-team>${[...new Set([m.team_model, ...m.suggested.filter((s) => s.role === "team").map((s) => s.name), ...m.installed.map((x) => x.name)])].map((n) => `<option ${n === m.team_model ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
         <div class="col" style="flex:2 1 340px;gap:8px"><div class="row small"><b>GPU memory</b><span class="mut" style="margin-left:auto">${g.name ? `${esc(g.name)} · ${g.used_gb} of ${g.total_gb} GB used` : "no NVIDIA GPU found (runs on CPU or Mac GPU)"}</span></div>
           ${g.total_gb ? `<div class="bar" style="height:10px"><span style="width:${(100 * g.used_gb) / g.total_gb}%"></span></div>` : ""}</div>
-        <label class="f">Agents working at once<input type="number" min="1" max="4" data-par value="${m.parallel}" style="width:90px"></label></section>
+        <label class="f">Agents thinking at once<select data-par title="More at once needs more graphics memory. Too many makes every answer slow.">${[[0, "Automatic"], [1, "1"], [2, "2"], [3, "3"], [4, "4"]].map(([v, n]) => `<option value="${v}" ${v === m.parallel ? "selected" : ""}>${n}</option>`).join("")}</select></label></section>
       <section class="card scrollx"><table class="table"><thead><tr><th>Agent</th><th>Team</th><th>Its job</th><th>Refuses</th></tr></thead><tbody>
         ${m.roles.map((r) => `<tr><td><span class="row" style="flex-wrap:nowrap">${av(r.name)}<b>${esc(r.name)}</b></span></td><td><span class="pill">${esc(r.team)}</span></td><td class="mut small">${esc(r.job)}</td><td class="sub small">${esc(r.refuses)}</td></tr>`).join("")}</tbody></table></section>
       <section class="grid2"><div class="card pad col"><b>Models on this computer</b>${m.installed.map((x) => `<div class="row small"><span class="grow">${esc(x.name)}</span><span class="sub">${x.size_gb} GB</span></div>`).join("") || `<span class="small sub">None yet.</span>`}</div>
@@ -131,7 +131,7 @@ export const models = {
     el.addEventListener("change", async (e) => {
       const t = e.target;
       if (t.matches("[data-team]")) { await guard(() => post("/api/settings", { section: "team", key: "model", value: t.value })); toast("Crew model set. Download it if it isn't installed."); }
-      if (t.matches("[data-par]")) { await guard(() => post("/api/settings", { section: "team", key: "parallel", value: +t.value })); toast("Saved. Ollama must allow this many at once (setup sets it)."); }
+      if (t.matches("[data-par]")) { await guard(() => post("/api/settings", { section: "team", key: "parallel", value: +t.value })); toast("Saved. Restart the PC (or Ollama) to use it."); }
       if (t.matches("[data-vision]")) await guard(() => post("/api/settings", { section: "browser", key: "use_vision", value: t.checked }));
     });
     el.addEventListener("click", async (e) => {

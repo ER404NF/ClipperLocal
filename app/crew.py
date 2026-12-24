@@ -8,13 +8,14 @@ import time
 from pathlib import Path
 
 from . import brain, config, db, discover, pipeline, stop, team, transcribe
-from .edit import render
+from .edit import cam_region, render
 
 A, B = "clipper_a", "clipper_b"
 NAMES = {A: "Clipper A", B: "Clipper B"}
 OTHER = {"Clipper A": "Clipper B", "Clipper B": "Clipper A"}
 ROLE_OF = {"Clipper A": A, "Clipper B": B}
 _hunt_lock = threading.Lock()
+_clip_locks: dict[int, threading.Lock] = {}
 
 
 def _say(role, text, data=None):
@@ -50,7 +51,7 @@ def hunt(request: str = "", streamers: list[str] | None = None, per_streamer: in
         try:
             found, notes = discover.streamer_clips(cfg, names)
         except Exception as e:
-            _say(A, f"I can't search Twitch right now: {e}")
+            _say(A, f"I can't search right now: {discover.explain(e)}")
             return
         have = {r["url"] for r in db.rows("SELECT url FROM sources WHERE status!='error'")}  # don't cut the same clip twice
         queued: dict[str, list[int]] = {A: [], B: []}
@@ -152,9 +153,11 @@ crop (zoomed full-screen action, loses the sides), bubble (gameplay full screen 
 Reply with JSON only: {{"layout": "...", "why": "one short sentence", "hook": "better hook if needed (max 8 words) or empty"}}"""
 
 
-def _choose_layout(c: dict, editor: str) -> dict:
+def _choose_layout(c: dict, editor: str, camera: bool = True) -> dict:
     from .edit import filler_file
     filler = "Filler footage is available." if filler_file() else "No filler footage yet: don't pick split."
+    if not camera:
+        filler += " The streamer's camera isn't visible in this clip: don't pick facecam or bubble."
     try:
         d = team.ask_json(LAYOUT_SYS.format(filler=filler) + "\n\nTeam notes:\n" + brain.context_for("formats layout"),
                           f"Hook: {c['hook']}\nTitle: {c['title']}\nWhy picked: {c['reason']}\n"
@@ -163,21 +166,48 @@ def _choose_layout(c: dict, editor: str) -> dict:
         d = {}
     if d.get("layout") not in ("blur", "facecam", "split", "crop", "bubble"):
         d["layout"] = (config.load().get("render") or {}).get("layout", "blur")
+    if not camera and d["layout"] in ("facecam", "bubble"):
+        d["layout"] = "blur"
     return d
 
 
-def edit_one(clip_id: int, editor_role: str, layout: str | None = None, why: str = ""):
+def redo(clip_id: int, then: str = ""):
+    """Makes a changed clip's video again: every app's version when a clipper edited it, else the main one.
+    then = the status it gets afterwards ('' = back to review)."""
+    c = db.one("SELECT * FROM clips WHERE id=?", (clip_id,))
+    if json.loads(c["variants"] or "{}"):
+        stop.spawn("production", edit_one, clip_id, ROLE_OF.get(c["editor"], A), c["layout"] or None, "", then or "edited")
+    else:
+        pipeline.submit(pipeline.rerender, clip_id, then or "ready")
+
+
+def edit_one(clip_id: int, editor_role: str, layout: str | None = None, why: str = "", then: str = "edited"):
+    """One edit of a clip at a time: a second change made while the first still renders would write into the same video files."""
+    lock = _clip_locks.setdefault(clip_id, threading.Lock())
+    while not lock.acquire(timeout=0.2):
+        stop.check()
+    try:
+        _edit_one(clip_id, editor_role, layout, why, then)
+    finally:
+        lock.release()
+
+
+def _edit_one(clip_id: int, editor_role: str, layout: str | None, why: str, then: str):
     cfg = config.load()
     c = db.one("SELECT * FROM clips WHERE id=?", (clip_id,))
     if not c or not c["source_id"]:
         return
     name = NAMES[editor_role]
     src = db.one("SELECT * FROM sources WHERE id=?", (c["source_id"],))
+    if not src or not src["path"] or not Path(src["path"]).exists():
+        db.set_clip(clip_id, status="ready")
+        _say(editor_role, f"Couldn't edit #{clip_id}: the original video isn't on this PC any more.")
+        return
     video = Path(src["path"])
     cache = video.with_name("transcript.json")
     segs = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else []
     if not layout:
-        d = _choose_layout(c, name)
+        d = _choose_layout(c, name, bool(cam_region(cfg, video, c["start"], c["end"], "facecam")))
         layout, why = d["layout"], d.get("why", "")
         if d.get("hook"):
             db.set_clip(clip_id, hook=d["hook"])
@@ -191,9 +221,10 @@ def edit_one(clip_id: int, editor_role: str, layout: str | None = None, why: str
         for platform in ("tiktok", "reels", "shorts"):
             stop.check()
             variants[platform] = str(render(cfg, video, c["start"], c["end"], out_dir, c["hook"], words, credit,
-                                            layout=layout, platform=platform, out_name=f"{platform}.mp4"))
-        db.set_clip(clip_id, variants=json.dumps(variants), render_path=variants["tiktok"], status="edited")
-        _say(editor_role, f"#{clip_id} edited: {layout} layout" + (f", {why}" if why else "") + ". TikTok, Reels and Shorts versions ready.",
+                                            layout=layout, platform=platform, out_name=f"{platform}.mp4",
+                                            caption_size=c["caption_size"] or 1))
+        db.set_clip(clip_id, variants=json.dumps(variants), render_path=variants["tiktok"], status=then)
+        _say(editor_role, f"#{clip_id} edited: {layout} layout" + (f". {why.rstrip(' .')}" if why else "") + ". TikTok, Reels and Shorts versions ready.",
              {"edited": clip_id})
     except stop.Stopped:
         db.set_clip(clip_id, status="ready")
@@ -205,11 +236,17 @@ def edit_one(clip_id: int, editor_role: str, layout: str | None = None, why: str
 
 def edit_parallel(clip_ids: list[int]):
     """Each clipper takes the next clip from the pile: two clips are edited at the same time."""
+    joined = [c["id"] for c in (db.one("SELECT id, is_compilation FROM clips WHERE id=?", (i,)) for i in clip_ids) if c and c["is_compilation"]]
+    if joined:
+        _say(A, f"{', '.join(f'#{i}' for i in joined)}: compilations are finished videos, so there's nothing to edit. Edit the clips inside them.")
+    clip_ids = [i for i in clip_ids if i not in joined and db.one("SELECT 1 FROM clips WHERE id=?", (i,))]
+    if not clip_ids:
+        return
     work: "queue.Queue[int]" = queue.Queue()
     for cid in clip_ids:
         work.put(cid)
         db.set_clip(cid, status="queued_edit")
-    _say(A, f"Editing {len(clip_ids)} clips. Clipper B and I take one each at a time.")
+    _say(A, f"Editing clip #{clip_ids[0]}." if len(clip_ids) == 1 else f"Editing {len(clip_ids)} clips. Clipper B and I take one each at a time.")
 
     def worker(role):
         while True:
@@ -234,14 +271,21 @@ def edit_parallel(clip_ids: list[int]):
 
 FEEDBACK_SYS = """You are {me}, you edited this GTA 6 clip. The operator gave feedback. Turn it into changes.
 Reply with JSON only: {{"hook": "new hook or empty", "start_delta": seconds to move the start (negative = earlier, 0 = no change),
-"end_delta": seconds to move the end, "layout": "blur|facecam|split|crop|bubble or empty", "reply": "one short sentence to the operator"}}"""
+"end_delta": seconds to move the end, "layout": "blur|facecam|split|crop|bubble or empty", "captions": "bigger|smaller|same", "reply": "one short sentence to the operator"}}"""
+
+
+def _number(x) -> float:
+    try:
+        return float(x or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def feedback(clip_id: int, text: str):
     c = db.one("SELECT * FROM clips WHERE id=?", (clip_id,))
     if not c:
         return
-    role = ROLE_OF.get(c["editor"] or "", A)
+    role = ROLE_OF.get(c["editor"] or c["found_by"] or "", A)
     db.add_chat("user", f"Feedback on #{clip_id}: {text}", room="production")
     try:
         d = team.ask_json(FEEDBACK_SYS.format(me=NAMES[role]),
@@ -252,12 +296,20 @@ def feedback(clip_id: int, text: str):
     changes = {}
     if d.get("hook"):
         changes["hook"] = d["hook"]
-    if d.get("start_delta"):
-        changes["start"] = max(0.0, c["start"] + float(d["start_delta"]))
-    if d.get("end_delta"):
-        changes["end"] = c["end"] + float(d["end_delta"])
+    start, end = max(0.0, c["start"] + _number(d.get("start_delta"))), c["end"] + _number(d.get("end_delta"))
+    if (start, end) != (c["start"], c["end"]):
+        if problem := pipeline.check_cut(c, start, end):
+            _say(role, f"I can't cut #{clip_id} that way: {problem}")
+            if not changes and not d.get("layout"):
+                return
+        else:
+            changes.update(start=start, end=end)
+    size = c["caption_size"] or 1
+    if d.get("captions") in ("bigger", "smaller"):
+        changes["caption_size"] = min(1.6, size * 1.25) if d["captions"] == "bigger" else max(0.6, size / 1.25)
     if changes:
         db.set_clip(clip_id, **changes)
     _say(role, d.get("reply") or "On it.")
-    edit_one(clip_id, role, layout=d.get("layout") or c["layout"] or None)
+    layout = d.get("layout") if d.get("layout") in ("blur", "facecam", "split", "crop", "bubble") else c["layout"]
+    edit_one(clip_id, role, layout=layout or None)
     brain.append("Hooks that worked", f"Operator feedback on #{clip_id}: {text}", "learning", NAMES[role], "production")

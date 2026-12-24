@@ -64,7 +64,7 @@ Get-FileHash .\ClipperLocal-Setup.exe -Algorithm SHA256
 | **Clipper A / B** | Hunt streams in parallel, review each other's clips, edit one clip each at the same time, post via tabs or the phone, research trends | changing the app itself |
 
 Everyone reads the shared **brain** (open `brain/` in Obsidian to see it). Each crew can only write its own part.
-The Agent can find live streams, clips and past streams on Twitch and queue them for cutting (they show on the Pipeline page like videos you add yourself). For reviewing, editing or posting it hands the request to the production crew.
+The Agent can find your streamers' live streams, clips and past streams on Twitch and YouTube (on Kick: who is live) and queue them for cutting (they show on the Pipeline page like videos you add yourself). For reviewing, editing or posting it hands the request to the production crew.
 
 **Who owns what:** every account, campaign payout and monetization program is in the **owner's** name. The person
 running the PC is the **manager**: they approve plans, give feedback and can stop anything at any time.
@@ -94,11 +94,12 @@ The same steps by hand, if you prefer:
    browser profile, so the logins stay saved.
 4. **Phone**: plug in the Android phone, turn on *Developer options → USB debugging*, accept the prompt, install
    **Edits** and Instagram and log in. Then set up the phone's Tailscale exit node (see the Italy box README).
-5. **Twitch**: on **Setup check**, paste your Twitch Client ID and secret (free, at dev.twitch.tv/console/apps).
-   Keys are saved per PC.
+5. **Twitch keys (optional)**: searching your own streamers, pasting links, downloading and clipping all work without
+   them. Keys add the search over *everyone* who plays the game, and make searches faster. Paste a Client ID and secret
+   (free, at dev.twitch.tv/console/apps) on **Setup check**. They are saved per PC.
 6. **Find videos**: add the **streamers** whose clipping campaigns you joined, with each campaign's credit line. The
-   crew only clips listed streamers. The same page shows their live streams, clips and past streams, and takes pasted
-   links.
+   crew only clips listed streamers. Type a Twitch name, or paste a Twitch, YouTube or Kick channel link. The same page
+   shows their live streams, clips and past streams, and takes pasted links.
 7. **AI models**: check that the model is installed.
 
 ### Fury browser (where accounts are posted from)
@@ -117,6 +118,21 @@ Esc), then send your correction. Text you have typed but not sent is kept while 
 
 **Chats:** on the Agent page, **New chat** starts a fresh one. Old chats stay in the list on the left until you delete
 them with their **✕**.
+
+**Long streams:** from a past stream over 45 minutes the app listens to the whole sound and cuts from the liveliest 30
+minutes (where the campaign's game was on, when Twitch says so). To choose the part yourself, paste the link with its time
+or fill in the start under Browse. The first half minute of a live recording is usually Twitch's ad screen; clips are never
+cut from it.
+
+**Streamer's camera:** for the facecam and bubble layouts the app finds the camera in each clip by itself. Clips without a
+visible camera get the blurred layout.
+
+**When a site changes:** downloads use yt-dlp. If one fails in a way an old version would, the app gets the newest yt-dlp
+and tries once more by itself. If YouTube asks to "confirm you're not a bot", it is limiting your internet connection:
+wait a few hours.
+
+**Graphics card:** on cards under 12 GB the agents take turns thinking. Two at once don't fit there, and every answer
+becomes many times slower. Change it under **AI models > Agents thinking at once**.
 
 ## Finding campaigns and getting paid
 The **Agent** has its own browser and looks for clipping campaigns by itself (once a day, or press **Find campaigns now**
@@ -176,10 +192,13 @@ the chat: *"Today I found this campaign on this site. Here is how to apply."*
 ## Honest status
 - **Tested**: the engine, the crew hand-offs and job refusals, the brain, video rendering (all layouts + platform safe
   areas), the browser agent uploading and scheduling on mock upload pages, and every UI page.
+- **Run for real on a Windows PC with an 8 GB graphics card**: searching without Twitch keys, a part of a 4-hour Twitch
+  stream and a live Twitch recording from download to finished clips, and qwen3.5:9b finding and queueing a stream,
+  scoring moments and editing a clip for all three apps.
 - **Needs a real run on a Windows PC**:
   - the Setup check's real downloads (ffmpeg, adb, Ollama, models, Tailscale). The progress, failure and retry
     handling is tested with stand-in downloads; the downloads themselves are the installer's original code, now shared.
-  - how well the real Qwen model uses the tools (tested with a scripted stand-in)
+  - long YouTube streams and Kick downloads (short YouTube videos were downloaded for real)
   - the in-app tab control (WebView2)
   - campaign scouting on the real web: the page reading and the AI's extraction were tested on sample pages with a local
     8B model (correct, and every quote verified), but real campaign sites (e.g. Whop) may need their listing address
@@ -188,7 +207,7 @@ the chat: *"Today I found this campaign on this site. Here is how to apply."*
     generated test video (hook, word-highlight captions, credit, progress bar and audio all checked)
   - reading post links and the dry-run stop on the real TikTok, YouTube and Instagram/Edits screens
   - the real TikTok, YouTube and Instagram/Edits screens. These sites change, so expect to tune `app/playbooks.py`.
-  - Whisper captions and the Italy box
+  - the Italy box
 - Expect a first week of supervision: watch the crew post a few times before trusting autopilot.
 
 ## Rules of the game

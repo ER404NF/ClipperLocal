@@ -18,12 +18,17 @@ def available(cfg) -> bool:
 _ping = {"model": None, "at": 0.0, "ok": None, "msg": "", "busy": False}
 
 
+def _ctx(cfg) -> int:
+    """The same memory size in every call: Ollama loads the whole model again each time it changes."""
+    return int((cfg.get("team") or {}).get("ctx") or 12288)
+
+
 def _do_ping(cfg) -> tuple[bool, str]:
     llm_cfg = cfg.get("llm") or {}
     url = llm_cfg.get("ollama_url", "http://127.0.0.1:11434")
     model = (cfg.get("team") or {}).get("model") or llm_cfg.get("model", "")
     body = {"model": model, "messages": [{"role": "user", "content": "Reply with the single word: ok"}], "stream": False, "think": False,
-            "options": {"num_predict": 16}}
+            "options": {"num_predict": 16, "num_ctx": _ctx(cfg)}}
     try:
         r = requests.post(f"{url}/api/chat", json=body, timeout=480)
         if r.status_code == 400 and "think" in r.text:
@@ -69,7 +74,8 @@ def ask_json(cfg, system: str, user: str) -> dict:
         "format": "json",
         "stream": False,
         "think": False,
-        "options": {"temperature": 0.6},
+        "keep_alive": "10m",
+        "options": {"temperature": 0.6, "num_ctx": _ctx(cfg)},
     }
     r = requests.post(f"{url}/api/chat", json=body, timeout=300)
     if r.status_code == 400 and "think" in r.text:  # model without a thinking switch
@@ -82,36 +88,42 @@ def ask_json(cfg, system: str, user: str) -> dict:
     return json.loads(m.group(0) if m else text)
 
 
-SCORE_SYSTEM = """You are a short-form video editor who clips GTA 6 livestreams for TikTok, Reels and YouTube Shorts.
+SCORE_SYSTEM = """You are a short-form video editor who clips gaming livestreams for TikTok, Reels and YouTube Shorts.
 You get a transcript window from a stream. Judge if it would make a viral short clip:
 funny reactions, rage, shock, hype, chaotic gameplay moments, wild story moments, interactions with chat.
 Boring talk, menus, silence, sponsor reads and loading screens score low.
+Name a game only if the "Game" line or the transcript does. Never call it GTA 6 when another game is on.
 Reply ONLY with JSON:
 {"score": 1-10, "hook": "max 8 words of on-screen text that makes people keep watching, no hashtags",
  "title": "catchy post title under 70 chars",
- "description": "1-2 sentence caption with 3-5 relevant hashtags like #gta6",
+ "description": "1-2 sentence caption with 3-5 hashtags that fit the game and the moment",
  "reason": "why it is or isn't clip-worthy, 1 sentence"}"""
 
 COMP_SYSTEM = """You write titles for GTA 6 compilation shorts (several ranked stream moments in one video).
 Reply ONLY with JSON: {"title": "under 70 chars", "hook": "max 8 words", "description": "1-2 sentences + 3-5 hashtags"}"""
 
 
-def score_window(cfg, streamer: str, transcript: str, signals: str) -> dict:
+def score_window(cfg, streamer: str, transcript: str, signals: str, game: str = "", stream_title: str = "") -> dict:
+    game = "GTA 6" if game.lower() in ("grand theft auto vi", "gta vi") else game
+    plain = f"{streamer} in {game}" if game and game != "Just Chatting" else f"{streamer} live"
     user = (
-        f"Streamer: {streamer}\nSignals: {signals}\n"
+        f"Streamer: {streamer}\nGame: {game or 'not known'}\n" + (f"Stream title: {stream_title}\n" if stream_title else "") + f"Signals: {signals}\n"
         f"Transcript:\n\"\"\"\n{transcript[:3000] or '(no speech detected)'}\n\"\"\""
     )
     try:
         d = ask_json(cfg, SCORE_SYSTEM, user)
-        d["score"] = float(d.get("score", 0))
-        return d
+        text = lambda k, n: " ".join(str(d.get(k) or "").split())[:n]  # models sometimes answer with a list or nothing
+        score = re.search(r"\d+(\.\d+)?", str(d.get("score")))
+        return {"score": min(10.0, float(score[0])) if score else 0.0, "hook": text("hook", 90).strip('"'),
+                "title": text("title", 100).strip('"') or plain,
+                "description": text("description", 600), "reason": text("reason", 400)}
     except Exception as e:  # LLM offline -> fall back to simple text
         words = transcript.split()
         return {
             "score": 0,
             "hook": " ".join(words[:7]).upper() if words else "WAIT FOR IT...",
-            "title": f"{streamer} in GTA 6",
-            "description": "#gta6 #gtavi #gaming",
+            "title": plain,
+            "description": "#gta6 #gtavi #gaming" if game == "GTA 6" else "#gaming #streamer #clips",
             "reason": f"AI scoring failed ({e.__class__.__name__}), placeholder score",
             "fallback": True,
             "error": f"{e.__class__.__name__}: {str(e)[:200]}",

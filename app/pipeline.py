@@ -8,7 +8,7 @@ import threading
 import traceback
 from pathlib import Path
 
-from . import config, db, download, edit, highlights, llm, transcribe
+from . import config, db, discover, download, edit, highlights, llm, transcribe
 from .stop import Stopped
 
 _q: "queue.Queue[tuple]" = queue.Queue()
@@ -32,7 +32,13 @@ def _worker():
 
 
 def start():
-    # Anything left mid-way by a previous run gets re-queued.
+    # Anything left mid-way by a previous run gets re-queued; clips whose editing was cut off go back to "needs review".
+    db.q("UPDATE clips SET status=CASE WHEN variants NOT IN ('','{}') THEN 'edited' ELSE 'ready' END "
+         "WHERE status IN ('queued_edit','editing') AND render_path IS NOT NULL")
+    for c in db.rows("SELECT c.id FROM clips c JOIN sources s ON s.id=c.source_id WHERE c.status='rendering' AND s.status='done'"):
+        submit(rerender, c["id"])
+    db.q("UPDATE clips SET status='error', reason='The app was closed while this compilation was being made. Make it again.' "
+         "WHERE status='rendering' AND is_compilation=1")
     for s in db.rows("SELECT id FROM sources WHERE status NOT IN ('done','error')"):
         submit(process_source, s["id"])
     threading.Thread(target=_worker, daemon=True).start()
@@ -102,7 +108,25 @@ def process_source(sid: int):
 
     say = lambda m: step(message=m)
     try:
-        step(status="downloading", message="downloading video")
+        # another try (Retry, or the app was closed halfway): the first try's unreviewed clips go, or every clip would be there twice
+        for old in db.rows("SELECT id FROM clips WHERE source_id=? AND status IN ('candidate','rendering','ready','error')", (sid,)):
+            remove_clip(old["id"])
+        if "games" not in opts:
+            opts["games"] = discover.games(src["url"])
+            db.set_source(sid, options=json.dumps(opts))
+        if opts.get("pick") and not (folder / "source.mp4").exists():
+            wanted = str((cfg.get("twitch") or {}).get("game_name") or "").lower()
+            spans = [(a, b) for a, b, g in opts["games"] if b and g.lower() == wanted]  # the campaign's game, when it was on
+            step(status="downloading", message="listening to the whole stream to find its liveliest part"
+                 + (" with the right game on" if spans else ""))
+            found = download.liveliest_part(src["url"], folder, opts["pick"], should_stop=lambda: sid in _cancelled, spans=spans)
+            check()
+            # nothing to go by: skip the "starting soon" screen when there's room for it
+            start = found[0] if found else 600.0 if (opts.get("duration") or 0) > opts["pick"] + 600 else 0.0
+            opts.update(start=start, end=found[1] if found else start + opts["pick"], pick=None)
+            db.set_source(sid, options=json.dumps(opts))
+        part = discover.part_text({"pick": None, "start": opts.get("start"), "end": opts.get("end")}) if src["kind"] == "vod" else ""
+        step(status="downloading", message="recording the live stream" if src["kind"] == "live" else f"downloading {part or 'the video'}")
         video = download.fetch(src["url"], src["kind"], folder, opts, should_stop=lambda: sid in _cancelled)
         step(path=str(video))
         dur = download.duration(video)
@@ -118,14 +142,21 @@ def process_source(sid: int):
             say("captions failed; continuing without them")
 
         step(status="finding", message="finding best moments")
-        moments = highlights.find(cfg, video, dur, segs, src["streamer"] or "", say)
+        moments = highlights.find(cfg, video, dur, segs, src["streamer"] or "", say,
+                                  game_at=lambda t: discover.game_at(opts["games"], t + (opts.get("start") or 0)), title=src["title"] or "",
+                                  skip=download.ad_screens(video) if src["kind"] == "live" else ())
 
+        if not moments and src["kind"] == "live":
+            raise RuntimeError("The recording only shows Twitch's ad screen. Record at least 5 minutes.")
         warn = scoring_warning(moments)
         if warn:
             from . import team
             team.post("agent", warn, {"error": True}, room="agent")
         step(status="rendering")
         credit = credit_for(cfg, src["streamer"])
+        kept = db.rows("SELECT start, end FROM clips WHERE source_id=?", (sid,))  # approved or posted from an earlier try
+        moments = [m for m in moments if not any(min(m["end"], k["end"]) - max(m["start"], k["start"]) > 0.5 * (m["end"] - m["start"])
+                                                 for k in kept)]
         for i, m in enumerate(moments):
             say(f"rendering clip {i + 1}/{len(moments)}")
             cid = db.add_clip(source_id=sid, start=m["start"], end=m["end"], score=m["score"],
@@ -137,7 +168,13 @@ def process_source(sid: int):
             from . import team
             team.post("agent", f"Captions failed for video {sid} ({caption_problem}). Its clips have no captions and the AI "
                                "judged them without hearing the words. Open Setup check, then Retry the video.", {"error": True}, room="agent")
-        step(status="done", message=f"{len(moments)} clips ready for review"
+        failed = db.one("SELECT COUNT(*) n FROM clips WHERE source_id=? AND status='error'", (sid,))["n"]
+        if moments and failed == len(moments):
+            why = db.one("SELECT reason FROM clips WHERE source_id=? AND status='error'", (sid,))["reason"]
+            raise RuntimeError(f"None of the clips could be made: {why}")
+        ready = len(moments) - failed
+        step(status="done", message=f"{ready} clip{'' if ready == 1 else 's'} ready for review"
+             + (f" ({part})" if part else "") + (f" · {failed} couldn't be rendered" if failed else "")
              + (" · AI scoring failed, scores are placeholders" if warn else "")
              + (" · no captions: " + caption_problem if caption_problem else ""))
     except Stopped:
@@ -147,28 +184,58 @@ def process_source(sid: int):
         db.set_source(sid, status="error", message=str(e)[:500])
 
 
-def _render_clip(cfg, cid, video: Path, segs, credit):
+def remove_clip(cid: int):
+    db.q("DELETE FROM clips WHERE id=?", (cid,))
+    shutil.rmtree(config.CLIPS_DIR / str(cid), ignore_errors=True)
+
+
+FAILED = "render failed: "
+
+
+def _render_clip(cfg, cid, video: Path, segs, credit, then: str = "ready"):
     c = db.one("SELECT * FROM clips WHERE id=?", (cid,))
+    why = c["reason"] or ""
     try:
         words = transcribe.words_between(segs, c["start"], c["end"])
         out = edit.render(cfg, video, c["start"], c["end"], config.CLIPS_DIR / str(cid),
-                          c["hook"], words, credit)
-        db.set_clip(cid, render_path=str(out), status="ready")
+                          c["hook"], words, credit, layout=c["layout"] or None, caption_size=c["caption_size"] or 1)
+        db.set_clip(cid, render_path=str(out), status=then, reason=why.split(" | " + FAILED)[0])
     except Exception as e:
-        db.set_clip(cid, status="error", reason=f"render failed: {e}"[:500])
+        db.set_clip(cid, status="error", reason=f"{why.split(' | ' + FAILED)[0]} | {FAILED}{e}"[:600])
 
 
-def rerender(cid: int):
+def check_cut(c: dict, start: float | None, end: float | None) -> str:
+    """'' when a clip can be cut from start to end (seconds in its video), else what's wrong."""
+    start, end = c["start"] if start is None else start, c["end"] if end is None else end
+    if start < 0:
+        return "The start can't be before the beginning of the video."
+    if end - start < 3:
+        return f"A clip needs at least 3 seconds. {start:.1f}s to {end:.1f}s isn't one."
+    if end - start > 600:
+        return "A clip can be 10 minutes at most."
+    src = db.one("SELECT path FROM sources WHERE id=?", (c["source_id"],)) if c["source_id"] else None
+    if src and src["path"] and Path(src["path"]).exists():
+        length = download.duration(Path(src["path"]))
+        if length and end > length + 0.5:
+            return f"The video is only {length:.1f} seconds long, so a clip can't end at {end:.1f}s."
+    return ""
+
+
+def rerender(cid: int, then: str = "ready"):
+    """Makes the clip's video again. then = the status it gets when that worked."""
     cfg = config.load()
     c = db.one("SELECT * FROM clips WHERE id=?", (cid,))
+    if not c:
+        return
     src = db.one("SELECT * FROM sources WHERE id=?", (c["source_id"],))
-    if not src or not src["path"]:
+    if not src or not src["path"] or not Path(src["path"]).exists():
+        db.set_clip(cid, status="error", reason=f"{c['reason'] or ''} | {FAILED}the original video isn't on this PC any more")
         return
     video = Path(src["path"])
     cache = video.with_name("transcript.json")
     segs = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else []
     db.set_clip(cid, status="rendering")
-    _render_clip(cfg, cid, video, segs, credit_for(cfg, src["streamer"]))
+    _render_clip(cfg, cid, video, segs, credit_for(cfg, src["streamer"]), then)
 
 
 def make_compilation(clip_ids: list[int]):
@@ -224,11 +291,13 @@ def _slug(s: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]+", "-", s or "clip").strip("-")[:50] or "clip"
 
 
-def export(cid: int) -> Path:
+def export(cid: int, platform: str = "") -> Path:
     cfg = config.load()
     c = db.one("SELECT * FROM clips WHERE id=?", (cid,))
+    if not c or not c["render_path"]:
+        raise RuntimeError("This clip has no video yet.")
     base = config.EXPORT_DIR / f"{cid:04d}-{_slug(c['title'])}"
-    shutil.copy(c["render_path"], base.with_suffix(".mp4"))
+    shutil.copy(file_for(c, platform), base.with_suffix(".mp4"))
     base.with_suffix(".txt").write_text(f"{c['title']}\n\n{caption(cfg, c)}\n", encoding="utf-8")
     return base.with_suffix(".mp4")
 
@@ -250,6 +319,15 @@ def check_allowed(cfg, c: dict, platform: str):
             raise RuntimeError(f"Campaign for {src['streamer']} doesn't allow {platform}")
 
 
+VERSION = {"tiktok": "tiktok", "instagram": "reels", "youtube": "shorts"}
+
+
+def file_for(c: dict, platform: str = "") -> Path:
+    """The clip's video for an app: its own version when the crew edited one, else the main one."""
+    versions = json.loads(c["variants"] or "{}")
+    return Path(versions.get(VERSION.get(platform, platform)) or c["render_path"])
+
+
 def post(cid: int, key: str):
     """Uploads through the official API of an api-type channel."""
     from . import channels
@@ -265,7 +343,7 @@ def post(cid: int, key: str):
         if acct["method"] != "api":
             raise RuntimeError("browser channel - use handoff")
         check_allowed(cfg, c, platform)
-        video = Path(c["render_path"])
+        video = file_for(c, platform)
         text = caption(cfg, c)
         if platform == "youtube":
             from .publish import youtube
@@ -294,7 +372,7 @@ def handoff(cid: int, key: str) -> dict:
     ch = channels.get(key, cfg) or {}
     platform = key.split(":")[0]
     check_allowed(cfg, c, platform)
-    path = export(cid)
+    path = export(cid, platform)
     text = f"{c['title']}\n\n{caption(cfg, c)}"
     _record(cid, key, {"ok": False, "handoff": True,
                        "msg": "ready - drag the file into the upload page, paste the caption, post, then mark as posted"})
